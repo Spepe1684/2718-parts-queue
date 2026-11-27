@@ -1,0 +1,1192 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+    import { getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+
+    /**
+     * Optional hardcoded Firebase config for team deployment.
+     * Can also be pasted directly inside the 'Slack & Config' UI modal.
+     */
+    const DEFAULT_FIREBASE_CONFIG = {
+      apiKey: "",
+      authDomain: "",
+      projectId: "",
+      storageBucket: "",
+      messagingSenderId: "",
+      appId: ""
+    };
+
+    const STORAGE_KEYS = {
+      PARTS: 'frc2718_parts_queue_v3',
+      LAST_USER: 'frc2718_last_user_v3',
+      SLACK_CFG: 'frc2718_slack_cfg_v3',
+      FIREBASE_CFG: 'frc2718_firebase_cfg_v3'
+    };
+
+    // App State
+    let parts = [];
+    let selectedProcess = '3D print';
+    let selectedPriority = 'Normal';
+    let activeProcessFilter = 'All';
+    let hideDone = false;
+
+    // Cloud Sync State
+    let useCloud = false;
+    let db = null;
+    let partsCollectionRef = null;
+
+    // Active Modal Target IDs
+    let activeModalPartId = null;
+
+    // Slack Config State
+    let slackSettings = {
+      webhookUrl: '',
+      onNew: true,
+      onDone: true,
+      onCadFix: true
+    };
+
+    // Bootstrap
+    window.addEventListener('DOMContentLoaded', async () => {
+      loadSlackSettings();
+
+      const lastUser = localStorage.getItem(STORAGE_KEYS.LAST_USER);
+      if (lastUser) {
+        document.getElementById('requesterInput').value = lastUser;
+      }
+
+      await initStorageBackend();
+    });
+
+    function loadSlackSettings() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.SLACK_CFG) || 'null');
+        if (saved) {
+          slackSettings = { ...slackSettings, ...saved };
+        }
+      } catch {
+        // ignore parse errors
+      }
+      updateSlackBadge();
+    }
+
+    function updateSlackBadge() {
+      const pill = document.getElementById('slackActivePill');
+      if (slackSettings.webhookUrl && slackSettings.webhookUrl.startsWith('http')) {
+        pill.classList.remove('hidden');
+        pill.textContent = 'Slack Connected';
+      } else {
+        pill.classList.add('hidden');
+      }
+    }
+
+    async function initStorageBackend() {
+      try {
+        let fbConfig = null;
+        const savedFbRaw = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG);
+        if (savedFbRaw) {
+          fbConfig = JSON.parse(savedFbRaw);
+        } else if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+          fbConfig = JSON.parse(__firebase_config);
+        } else if (DEFAULT_FIREBASE_CONFIG.apiKey) {
+          fbConfig = DEFAULT_FIREBASE_CONFIG;
+        }
+
+        if (fbConfig && fbConfig.apiKey) {
+          const app = initializeApp(fbConfig);
+          const auth = getAuth(app);
+          db = getFirestore(app);
+          const appId = typeof __app_id !== 'undefined' ? __app_id : 'frc-2718-parts-queue';
+
+          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+            await signInWithCustomToken(auth, __initial_auth_token);
+          } else {
+            await signInAnonymously(auth);
+          }
+
+          onAuthStateChanged(auth, (user) => {
+            if (!user) return;
+            useCloud = true;
+            partsCollectionRef = collection(db, 'artifacts', appId, 'public', 'data', 'parts_queue_v3');
+            setSyncStatusUI(true);
+
+            onSnapshot(
+              partsCollectionRef,
+              (snap) => {
+                parts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                sortParts();
+                renderAll();
+              },
+              (err) => {
+                console.error('Firestore listener fallback:', err);
+                fallbackToLocal();
+              }
+            );
+          });
+        } else {
+          fallbackToLocal();
+        }
+      } catch (err) {
+        console.warn('Using localStorage mode:', err);
+        fallbackToLocal();
+      }
+    }
+
+    function fallbackToLocal() {
+      useCloud = false;
+      setSyncStatusUI(false);
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.PARTS);
+        parts = raw ? JSON.parse(raw) : [];
+      } catch {
+        parts = [];
+      }
+      sortParts();
+      renderAll();
+    }
+
+    function persistLocal() {
+      if (!useCloud) {
+        localStorage.setItem(STORAGE_KEYS.PARTS, JSON.stringify(parts));
+      }
+    }
+
+    function setSyncStatusUI(isCloud) {
+      const dot = document.getElementById('syncDot');
+      const text = document.getElementById('syncText');
+      const summary = document.getElementById('firebaseStatusSummary');
+
+      if (isCloud) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+        text.textContent = 'Live Cloud Sync';
+        summary.innerHTML = '<span class="text-emerald-400 font-semibold">Connected to Firebase Firestore.</span> Changes sync live across all shop laptops and tablets.';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        text.textContent = 'Local Shop Mode';
+        summary.innerHTML = '<span class="text-emerald-400 font-semibold">Running in Local Browser Mode.</span> Zero setup required—all requests save automatically to this device.';
+      }
+    }
+
+    function sortParts() {
+      const prioRank = { 'Comp Critical': 0, 'Proto ASAP': 1, 'Normal': 2 };
+      parts.sort((a, b) => {
+        const pDiff = (prioRank[a.priority] ?? 2) - (prioRank[b.priority] ?? 2);
+        if (pDiff !== 0) return pDiff;
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      });
+    }
+
+    // Slack Notification Helper
+    async function sendSlackNotification(eventType, text) {
+      if (!slackSettings.webhookUrl || !slackSettings.webhookUrl.startsWith('http')) return;
+      if (eventType === 'new' && !slackSettings.onNew) return;
+      if (eventType === 'done' && !slackSettings.onDone) return;
+      if (eventType === 'cadfix' && !slackSettings.onCadFix) return;
+
+      try {
+        await fetch(slackSettings.webhookUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        });
+      } catch (err) {
+        console.error('Slack webhook error:', err);
+      }
+    }
+
+    window.sendSlackTestPing = async function () {
+      const urlInput = document.getElementById('slackWebhookInput').value.trim();
+      if (!urlInput || !urlInput.startsWith('http')) {
+        showToast('Enter a valid Slack Webhook URL first.');
+        return;
+      }
+      try {
+        await fetch(urlInput, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: '🤖 *2718 Parts Queue:* Test connection successful! Shop notifications are live.'
+          })
+        });
+        showToast('Test ping sent to Slack!');
+      } catch {
+        showToast('Could not send ping—check URL.');
+      }
+    };
+
+    // Form Controls
+    window.selectProcess = function (proc) {
+      selectedProcess = proc;
+      document.querySelectorAll('.process-btn').forEach((btn) => {
+        const active = btn.dataset.process === proc;
+        btn.className = active
+          ? 'process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-emerald-500 text-[#0c0f12] border-emerald-500'
+          : 'process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500';
+      });
+    };
+
+    window.selectPriority = function (prio) {
+      selectedPriority = prio;
+      document.querySelectorAll('.priority-btn').forEach((btn) => {
+        const active = btn.dataset.priority === prio;
+        let activeStyle = 'bg-[#22282f] text-white border-emerald-500';
+        if (prio === 'Proto ASAP') activeStyle = 'bg-amber-500/20 text-amber-300 border-amber-400';
+        if (prio === 'Comp Critical') activeStyle = 'bg-rose-500/20 text-rose-300 border-rose-400';
+
+        btn.className = active
+          ? `priority-btn py-1.5 px-2 rounded-xl text-xs font-semibold border transition ${activeStyle}`
+          : 'priority-btn py-1.5 px-2 rounded-xl text-xs font-semibold border transition bg-[#111417] text-gray-400 border-[#2a3139] hover:border-gray-500';
+      });
+    };
+
+    window.handleMaterialPresetChange = function () {
+      const val = document.getElementById('materialPreset').value;
+      const customEl = document.getElementById('customMaterialInput');
+      if (val === 'Custom') {
+        customEl.classList.remove('hidden');
+        customEl.focus();
+      } else {
+        customEl.classList.add('hidden');
+      }
+    };
+
+    window.stepNumber = function (id, delta, minVal) {
+      const el = document.getElementById(id);
+      const cur = parseInt(el.value, 10) || minVal;
+      el.value = Math.max(minVal, cur + delta);
+    };
+
+    window.resetForm = function () {
+      document.getElementById('partNameInput').value = '';
+      document.getElementById('revisionInput').value = 'v1';
+      document.getElementById('qtyInput').value = '1';
+      document.getElementById('spareInput').value = '0';
+      document.getElementById('cadLinkInput').value = '';
+      document.getElementById('softDeadlineInput').value = '';
+      document.getElementById('hardDeadlineInput').value = '';
+      document.getElementById('notesInput').value = '';
+      selectProcess('3D print');
+      selectPriority('Normal');
+    };
+
+    // Submit New Part
+    window.handleCreatePart = async function (e) {
+      e.preventDefault();
+      const requester = document.getElementById('requesterInput').value.trim();
+      const partName = document.getElementById('partNameInput').value.trim();
+      const revision = document.getElementById('revisionInput').value.trim() || 'v1';
+      const subsystem = document.getElementById('subsystemSelect').value;
+      const presetMat = document.getElementById('materialPreset').value;
+      const customMat = document.getElementById('customMaterialInput').value.trim();
+      const material = presetMat === 'Custom' ? (customMat || 'Custom Material') : presetMat;
+      const qty = Math.max(1, parseInt(document.getElementById('qtyInput').value, 10) || 1);
+      const spares = Math.max(0, parseInt(document.getElementById('spareInput').value, 10) || 0);
+      const cadLink = document.getElementById('cadLinkInput').value.trim();
+      const softDeadline = document.getElementById('softDeadlineInput').value;
+      const hardDeadline = document.getElementById('hardDeadlineInput').value;
+      const notes = document.getElementById('notesInput').value.trim();
+
+      if (!requester || !partName) {
+        showToast('Requester name and part name are required.');
+        return;
+      }
+
+      localStorage.setItem(STORAGE_KEYS.LAST_USER, requester);
+
+      const newPart = {
+        requester,
+        partName,
+        revision,
+        subsystem,
+        process: selectedProcess,
+        material,
+        qty,
+        spares,
+        priority: selectedPriority,
+        cadLink,
+        softDeadline,
+        hardDeadline,
+        notes,
+        status: 'todo',
+        machinist: '',
+        startedAt: null,
+        pickupBin: '',
+        cadFixReason: '',
+        cadFixBy: '',
+        postProcess: {
+          deburred: false,
+          tapped: false,
+          testFitted: false
+        },
+        createdAt: Date.now()
+      };
+
+      if (useCloud && partsCollectionRef) {
+        await addDoc(partsCollectionRef, newPart);
+      } else {
+        newPart.id = 'P-' + Date.now().toString(36).toUpperCase();
+        parts.unshift(newPart);
+        sortParts();
+        persistLocal();
+        renderAll();
+      }
+
+      sendSlackNotification(
+        'new',
+        `🛠️ *New Part Request:* *${partName}* (\`${revision}\`) • ${subsystem}\n• *Process:* ${selectedProcess} | *Material:* ${material}\n• *Qty:* ${qty}${spares > 0 ? ` (+${spares} spares)` : ''} | *Priority:* ${selectedPriority}\n• *Requested by:* ${requester}${hardDeadline ? ` | *Hard Deadline:* ${hardDeadline}` : ''}`
+      );
+
+      showToast(`Queued ${partName} (${revision})`);
+      resetForm();
+    };
+
+    // Column 1 -> Column 2: Claim & Start
+    window.openClaimModal = function (id) {
+      const part = parts.find((p) => p.id === id);
+      if (!part) return;
+      activeModalPartId = id;
+      document.getElementById('claimModalPartLabel').textContent = `${part.partName} (${part.revision}) • ${part.process}`;
+      document.getElementById('claimMachinistInput').value = part.machinist || localStorage.getItem(STORAGE_KEYS.LAST_USER) || '';
+      openModal('claimModal');
+      setTimeout(() => document.getElementById('claimMachinistInput').focus(), 50);
+    };
+
+    window.confirmClaimPart = async function () {
+      const machinist = document.getElementById('claimMachinistInput').value.trim();
+      if (!machinist) {
+        showToast('Enter a machinist name to start.');
+        return;
+      }
+      localStorage.setItem(STORAGE_KEYS.LAST_USER, machinist);
+      await updatePartFields(activeModalPartId, {
+        status: 'making',
+        machinist,
+        startedAt: Date.now(),
+        cadFixReason: '',
+        cadFixBy: ''
+      });
+      closeModal('claimModal');
+      showToast(`Assigned to ${machinist} — Making`);
+    };
+
+    // Post-Processing Checkboxes in Making Column
+    window.togglePostProcess = async function (id, key) {
+      const part = parts.find((p) => p.id === id);
+      if (!part) return;
+      const current = part.postProcess || { deburred: false, tapped: false, testFitted: false };
+      const updated = { ...current, [key]: !current[key] };
+      await updatePartFields(id, { postProcess: updated });
+    };
+
+    // Column 2 -> Column 4: Mark Done + Pickup Bin
+    window.openDoneModal = function (id) {
+      const part = parts.find((p) => p.id === id);
+      if (!part) return;
+      activeModalPartId = id;
+      document.getElementById('doneModalPartLabel').textContent = `${part.partName} (${part.revision}) • Qty ${part.qty}${part.spares ? ` (+${part.spares})` : ''}`;
+      document.getElementById('pickupBinInput').value = part.pickupBin || '';
+      openModal('doneModal');
+      setTimeout(() => document.getElementById('pickupBinInput').focus(), 50);
+    };
+
+    window.setBinPreset = function (binName) {
+      document.getElementById('pickupBinInput').value = binName;
+    };
+
+    window.confirmMarkDone = async function () {
+      const bin = document.getElementById('pickupBinInput').value.trim();
+      if (!bin) {
+        showToast('Please enter a Pickup Bin or drop-off location.');
+        return;
+      }
+      const part = parts.find((p) => p.id === activeModalPartId);
+      await updatePartFields(activeModalPartId, {
+        status: 'done',
+        pickupBin: bin,
+        completedAt: Date.now()
+      });
+      closeModal('doneModal');
+
+      if (part) {
+        sendSlackNotification(
+          'done',
+          `✅ *Part Done:* *${part.partName}* (\`${part.revision}\`) for *${part.subsystem}* is ready!\n• *Pickup Location:* \`${bin}\`\n• *Qty:* ${part.qty}${part.spares > 0 ? ` (+${part.spares} spares)` : ''} | *Made by:* ${part.machinist || 'Shop'}`
+        );
+      }
+      showToast(`Marked Done → Pickup: ${bin}`);
+    };
+
+    // Any Column -> Column 3: Needs CAD Fix
+    window.openCadFixModal = function (id) {
+      const part = parts.find((p) => p.id === id);
+      if (!part) return;
+      activeModalPartId = id;
+      document.getElementById('cadFixPartLabel').textContent = `${part.partName} (${part.revision}) • Requested by ${part.requester}`;
+      document.getElementById('cadFixFlaggedByInput').value = part.machinist || localStorage.getItem(STORAGE_KEYS.LAST_USER) || '';
+      document.getElementById('cadFixReasonInput').value = part.cadFixReason || '';
+      openModal('cadFixModal');
+      setTimeout(() => document.getElementById('cadFixReasonInput').focus(), 50);
+    };
+
+    window.confirmCadFix = async function () {
+      const flaggedBy = document.getElementById('cadFixFlaggedByInput').value.trim() || 'Shop';
+      const reason = document.getElementById('cadFixReasonInput').value.trim();
+      if (!reason) {
+        showToast('Please enter a reason so CAD knows what to fix.');
+        return;
+      }
+      const part = parts.find((p) => p.id === activeModalPartId);
+      await updatePartFields(activeModalPartId, {
+        status: 'cadfix',
+        cadFixReason: reason,
+        cadFixBy: flaggedBy
+      });
+      closeModal('cadFixModal');
+
+      if (part) {
+        sendSlackNotification(
+          'cadfix',
+          `⚠️ *Needs CAD Fix:* *${part.partName}* (\`${part.revision}\`) flagged by *${flaggedBy}*\n• *Reason:* "${reason}"\n• *Requester:* ${part.requester}`
+        );
+      }
+      showToast('Moved to Needs CAD Fix');
+    };
+
+    // Bump Revision / CAD Fixed -> Re-queue to 'To make'
+    window.openRevisionModal = function (id, isFromCadFix = false) {
+      const part = parts.find((p) => p.id === id);
+      if (!part) return;
+      activeModalPartId = id;
+      const nextRev = incrementVersion(part.revision);
+
+      document.getElementById('revModalTitle').textContent = isFromCadFix
+        ? 'CAD Fixed — Bump Rev & Re-queue'
+        : 'Bump Part Revision';
+      document.getElementById('revModalSubtitle').textContent = `Current: ${part.partName} (${part.revision}) → Next: ${nextRev}`;
+      document.getElementById('newRevInput').value = nextRev;
+      document.getElementById('newRevLinkInput').value = part.cadLink || '';
+      document.getElementById('newRevNotesInput').value = '';
+      openModal('revisionModal');
+    };
+
+    function incrementVersion(ver) {
+      const match = String(ver).match(/^(.*?)(\d+)$/);
+      if (match) {
+        return `${match[1]}${parseInt(match[2], 10) + 1}`;
+      }
+      return `${ver}.1`;
+    }
+
+    window.confirmBumpRevision = async function () {
+      const part = parts.find((p) => p.id === activeModalPartId);
+      if (!part) return;
+
+      const newRev = document.getElementById('newRevInput').value.trim() || incrementVersion(part.revision);
+      const newLink = document.getElementById('newRevLinkInput').value.trim();
+      const changeNote = document.getElementById('newRevNotesInput').value.trim();
+      const mergedNotes = changeNote
+        ? `[${newRev}: ${changeNote}] ${part.notes || ''}`.trim()
+        : part.notes;
+
+      await updatePartFields(part.id, {
+        revision: newRev,
+        cadLink: newLink,
+        notes: mergedNotes,
+        status: 'todo',
+        machinist: '',
+        startedAt: null,
+        pickupBin: '',
+        cadFixReason: '',
+        cadFixBy: '',
+        postProcess: { deburred: false, tapped: false, testFitted: false },
+        createdAt: Date.now()
+      });
+
+      closeModal('revisionModal');
+      showToast(`Re-queued ${part.partName} as ${newRev}`);
+    };
+
+    // Move Back / Re-open
+    window.movePartDirect = async function (id, newStatus) {
+      await updatePartFields(id, { status: newStatus });
+      showToast(`Moved part to ${newStatus === 'todo' ? 'To make' : newStatus}`);
+    };
+
+    // Delete & Archive
+    window.openDeleteModal = function (id) {
+      const part = parts.find((p) => p.id === id);
+      if (!part) return;
+      activeModalPartId = id;
+      document.getElementById('deleteModalText').textContent = `Remove "${part.partName} (${part.revision})" permanently from the queue?`;
+      openModal('deleteModal');
+    };
+
+    window.confirmDeletePart = async function () {
+      if (!activeModalPartId) return;
+      if (useCloud && db) {
+        await deleteDoc(doc(partsCollectionRef, activeModalPartId));
+      } else {
+        parts = parts.filter((p) => p.id !== activeModalPartId);
+        persistLocal();
+        renderAll();
+      }
+      closeModal('deleteModal');
+      showToast('Part deleted');
+    };
+
+    window.clearCompletedParts = async function () {
+      const doneItems = parts.filter((p) => p.status === 'done');
+      if (doneItems.length === 0) {
+        showToast('No completed parts to archive.');
+        return;
+      }
+      if (useCloud && db) {
+        for (const item of doneItems) {
+          await deleteDoc(doc(partsCollectionRef, item.id));
+        }
+      } else {
+        parts = parts.filter((p) => p.status !== 'done');
+        persistLocal();
+        renderAll();
+      }
+      showToast(`Cleared ${doneItems.length} finished part(s)`);
+    };
+
+    async function updatePartFields(id, updates) {
+      if (useCloud && db) {
+        await updateDoc(doc(partsCollectionRef, id), updates);
+      } else {
+        const idx = parts.findIndex((p) => p.id === id);
+        if (idx !== -1) {
+          parts[idx] = { ...parts[idx], ...updates };
+          sortParts();
+          persistLocal();
+          renderAll();
+        }
+      }
+    }
+
+    // Config Modal Handlers
+    window.openConfigModal = function (focusTab) {
+      document.getElementById('slackWebhookInput').value = slackSettings.webhookUrl || '';
+      document.getElementById('slackOnNew').checked = slackSettings.onNew !== false;
+      document.getElementById('slackOnDone').checked = slackSettings.onDone !== false;
+      document.getElementById('slackOnCadFix').checked = slackSettings.onCadFix !== false;
+      document.getElementById('firebaseJsonInput').value = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG) || '';
+      openModal('configModal');
+      if (focusTab === 'slack') {
+        setTimeout(() => document.getElementById('slackWebhookInput').focus(), 50);
+      }
+    };
+
+    window.saveConfigSettings = function () {
+      slackSettings = {
+        webhookUrl: document.getElementById('slackWebhookInput').value.trim(),
+        onNew: document.getElementById('slackOnNew').checked,
+        onDone: document.getElementById('slackOnDone').checked,
+        onCadFix: document.getElementById('slackOnCadFix').checked
+      };
+      localStorage.setItem(STORAGE_KEYS.SLACK_CFG, JSON.stringify(slackSettings));
+      updateSlackBadge();
+
+      const prevFb = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG) || '';
+      const nextFb = document.getElementById('firebaseJsonInput').value.trim();
+
+      if (nextFb !== prevFb) {
+        if (!nextFb) {
+          localStorage.removeItem(STORAGE_KEYS.FIREBASE_CFG);
+          closeModal('configModal');
+          location.reload();
+          return;
+        }
+        try {
+          JSON.parse(nextFb);
+          localStorage.setItem(STORAGE_KEYS.FIREBASE_CFG, nextFb);
+          closeModal('configModal');
+          location.reload();
+          return;
+        } catch {
+          showToast('Invalid Firebase JSON format.');
+          return;
+        }
+      }
+
+      closeModal('configModal');
+      showToast('Shop settings saved');
+    };
+
+    window.clearSavedConfig = function () {
+      localStorage.removeItem(STORAGE_KEYS.SLACK_CFG);
+      localStorage.removeItem(STORAGE_KEYS.FIREBASE_CFG);
+      slackSettings = { webhookUrl: '', onNew: true, onDone: true, onCadFix: true };
+      updateSlackBadge();
+      closeModal('configModal');
+      showToast('Reset saved Slack & Firebase settings');
+    };
+
+    // Filtering & Display Toggles
+    window.setProcessFilter = function (proc) {
+      activeProcessFilter = proc;
+      renderAll();
+    };
+
+    window.toggleHideDone = function () {
+      hideDone = !hideDone;
+      const btn = document.getElementById('hideDoneBtn');
+      const dot = document.getElementById('hideDoneDot');
+      const doneCol = document.getElementById('doneColumnWrapper');
+      const grid = document.getElementById('kanbanGrid');
+
+      if (hideDone) {
+        btn.className = 'px-3.5 py-2 rounded-xl text-xs font-bold border border-emerald-500 bg-emerald-500/15 text-emerald-300 transition whitespace-nowrap flex items-center gap-1.5';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+        doneCol.classList.add('hidden');
+        grid.className = 'grid grid-cols-1 md:grid-cols-3 gap-4 items-start';
+      } else {
+        btn.className = 'px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#2a3139] bg-[#111417] text-gray-300 hover:border-emerald-400/50 transition whitespace-nowrap flex items-center gap-1.5';
+        dot.className = 'w-2 h-2 rounded-full bg-gray-500';
+        doneCol.classList.remove('hidden');
+        grid.className = 'grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-4 items-start';
+      }
+    };
+
+    // Deadline & Elapsed Helpers
+    function getDeadlineInfo(part) {
+      const todayStr = new Date().toISOString().split('T')[0];
+      const isPastHard = Boolean(part.hardDeadline && part.hardDeadline < todayStr && part.status !== 'done');
+      const isDueToday = Boolean(part.hardDeadline && part.hardDeadline === todayStr && part.status !== 'done');
+      return { isPastHard, isDueToday };
+    }
+
+    function formatElapsed(ts) {
+      if (!ts) return 'Just started';
+      const mins = Math.max(1, Math.floor((Date.now() - ts) / 60000));
+      if (mins < 60) return `${mins}m active`;
+      const hrs = Math.floor(mins / 60);
+      if (hrs < 24) return `${hrs}h ${mins % 60}m active`;
+      return `${Math.floor(hrs / 24)}d active`;
+    }
+
+    function formatDateShort(iso) {
+      if (!iso) return '';
+      const [, m, d] = iso.split('-');
+      return `${parseInt(m, 10)}/${parseInt(d, 10)}`;
+    }
+
+    // Render Pipeline
+    window.renderAll = function () {
+      renderKPIs();
+      renderFilterPills();
+      renderBoard();
+    };
+
+    function renderKPIs() {
+      document.getElementById('kpiToMake').textContent = parts.filter((p) => p.status === 'todo').length;
+      document.getElementById('kpiMaking').textContent = parts.filter((p) => p.status === 'making').length;
+      document.getElementById('kpiCadFix').textContent = parts.filter((p) => p.status === 'cadfix').length;
+      document.getElementById('kpiOverdue').textContent = parts.filter((p) => getDeadlineInfo(p).isPastHard).length;
+    }
+
+    function renderFilterPills() {
+      const tabs = ['All', '3D print', 'CNC', 'Laser cut', 'Other'];
+      const container = document.getElementById('filterTabs');
+
+      container.innerHTML = tabs
+        .map((tab) => {
+          const count = tab === 'All' ? parts.length : parts.filter((p) => p.process === tab).length;
+          const active = activeProcessFilter === tab;
+          return `
+            <button type="button" onclick="setProcessFilter('${tab}')"
+              class="px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-2 ${
+                active
+                  ? 'bg-emerald-500 text-[#0c0f12] border-emerald-500'
+                  : 'bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500'
+              }">
+              <span>${tab}</span>
+              <span class="px-1.5 py-0.2 rounded text-[11px] font-mono ${
+                active ? 'bg-[#0c0f12]/20 text-[#0c0f12]' : 'bg-[#22282f] text-gray-400'
+              }">${count}</span>
+            </button>
+          `;
+        })
+        .join('');
+    }
+
+    window.renderBoard = function () {
+      const query = document.getElementById('searchInput').value.toLowerCase().trim();
+
+      const filtered = parts.filter((p) => {
+        if (activeProcessFilter !== 'All' && p.process !== activeProcessFilter) return false;
+        if (query) {
+          const blob = `${p.partName} ${p.requester} ${p.subsystem} ${p.material} ${p.notes} ${p.pickupBin || ''} ${p.machinist || ''} ${p.revision}`.toLowerCase();
+          if (!blob.includes(query)) return false;
+        }
+        return true;
+      });
+
+      const todo = filtered.filter((p) => p.status === 'todo');
+      const making = filtered.filter((p) => p.status === 'making');
+      const cadfix = filtered.filter((p) => p.status === 'cadfix');
+      const done = filtered.filter((p) => p.status === 'done');
+
+      document.getElementById('colCountTodo').textContent = todo.length;
+      document.getElementById('colCountMaking').textContent = making.length;
+      document.getElementById('colCountCadFix').textContent = cadfix.length;
+      document.getElementById('colCountDone').textContent = done.length;
+
+      renderColumn('colTodo', todo, 'Queue is clear. Submit a part request on the left.');
+      renderColumn('colMaking', making, 'No parts actively on machines.');
+      renderColumn('colCadFix', cadfix, 'No parts waiting on CAD revisions.');
+      renderColumn('colDone', done, 'Finished parts with pickup bins appear here.');
+    };
+
+    function renderColumn(elId, list, emptyText) {
+      const container = document.getElementById(elId);
+      if (list.length === 0) {
+        container.innerHTML = `
+          <div class="border border-dashed border-[#2a3139] rounded-xl p-6 text-center text-xs text-gray-500">
+            ${emptyText}
+          </div>
+        `;
+        return;
+      }
+      container.innerHTML = list.map((part) => buildCardHTML(part)).join('');
+    }
+
+    function buildCardHTML(part) {
+      const { isPastHard, isDueToday } = getDeadlineInfo(part);
+      const nextRev = incrementVersion(part.revision);
+
+      // Priority Tag
+      let priorityTag = '';
+      if (part.priority === 'Comp Critical') {
+        priorityTag = `<span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40">Comp Critical</span>`;
+      } else if (part.priority === 'Proto ASAP') {
+        priorityTag = `<span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40">Proto ASAP</span>`;
+      }
+
+      // Deadline Pill
+      let deadlinePill = '';
+      if (isPastHard) {
+        deadlinePill = `<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/50">⚠ Hard: ${formatDateShort(part.hardDeadline)} OVERDUE</span>`;
+      } else if (isDueToday) {
+        deadlinePill = `<span class="px-2 py-0.5 rounded text-[11px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">🔥 Hard: Today</span>`;
+      } else if (part.hardDeadline) {
+        deadlinePill = `<span class="px-2 py-0.5 rounded text-[11px] bg-[#111417] text-gray-300 border border-[#2a3139]">Hard: ${formatDateShort(part.hardDeadline)}</span>`;
+      } else if (part.softDeadline) {
+        deadlinePill = `<span class="px-2 py-0.5 rounded text-[11px] bg-[#111417] text-gray-400 border border-[#2a3139]">Soft: ${formatDateShort(part.softDeadline)}</span>`;
+      }
+
+      // CAD Link
+      const cadLinkHTML = part.cadLink
+        ? `<a href="${escapeHTML(part.cadLink)}" target="_blank" rel="noopener noreferrer"
+             class="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 hover:underline">
+             <span>Onshape</span>
+             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+           </a>`
+        : '';
+
+      // Status-Specific Middle Sections
+      let middleStatusBlock = '';
+
+      if (part.status === 'making') {
+        const pp = part.postProcess || { deburred: false, tapped: false, testFitted: false };
+        middleStatusBlock = `
+          <div class="mt-2.5 pt-2.5 border-t border-[#2a3139] space-y-2">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
+                👷 ${escapeHTML(part.machinist || 'Assigned')}
+              </span>
+              <span class="text-gray-400 font-mono">${formatElapsed(part.startedAt)}</span>
+            </div>
+
+            <!-- Post-Processing Checkboxes -->
+            <div class="bg-[#111417] border border-[#2a3139] rounded-xl p-2">
+              <div class="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-1.5">Post-Processing</div>
+              <div class="flex flex-wrap gap-2.5 text-xs text-gray-300">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" ${pp.deburred ? 'checked' : ''} onchange="togglePostProcess('${part.id}', 'deburred')" class="accent-emerald-500 rounded" />
+                  <span>Deburred</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" ${pp.tapped ? 'checked' : ''} onchange="togglePostProcess('${part.id}', 'tapped')" class="accent-emerald-500 rounded" />
+                  <span>Tapped/Drilled</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" ${pp.testFitted ? 'checked' : ''} onchange="togglePostProcess('${part.id}', 'testFitted')" class="accent-emerald-500 rounded" />
+                  <span>Test-Fitted</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (part.status === 'cadfix') {
+        middleStatusBlock = `
+          <div class="mt-2.5 bg-amber-500/10 border border-amber-500/40 rounded-xl p-2.5 space-y-1">
+            <div class="text-[11px] font-bold text-amber-300 flex items-center justify-between">
+              <span>⚠ Flagged by ${escapeHTML(part.cadFixBy || 'Shop')}</span>
+            </div>
+            <p class="text-xs text-amber-100 leading-snug">${escapeHTML(part.cadFixReason || 'Revision requested')}</p>
+          </div>
+        `;
+      } else if (part.status === 'done') {
+        const pp = part.postProcess || {};
+        const doneChecks = [
+          pp.deburred ? 'Deburred' : null,
+          pp.tapped ? 'Tapped/Drilled' : null,
+          pp.testFitted ? 'Test-Fitted' : null
+        ].filter(Boolean);
+
+        middleStatusBlock = `
+          <div class="mt-2.5 pt-2.5 border-t border-[#2a3139] space-y-1.5">
+            <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold">
+              <span>📦 Pickup: ${escapeHTML(part.pickupBin || 'Shop Bench')}</span>
+            </div>
+            ${
+              doneChecks.length > 0
+                ? `<div class="text-[11px] text-gray-400">✓ ${doneChecks.join(' • ')}</div>`
+                : ''
+            }
+          </div>
+        `;
+      }
+
+      // Action Buttons Footer per Column
+      let actionFooter = '';
+      if (part.status === 'todo') {
+        actionFooter = `
+          <button type="button" onclick="openClaimModal('${part.id}')"
+            class="flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-[#0c0f12] transition">
+            Claim &amp; Start
+          </button>
+          <button type="button" onclick="openCadFixModal('${part.id}')" title="Flag for CAD Fix"
+            class="py-1.5 px-2.5 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition">
+            CAD Fix
+          </button>
+        `;
+      } else if (part.status === 'making') {
+        actionFooter = `
+          <button type="button" onclick="movePartDirect('${part.id}', 'todo')" title="Return to To make"
+            class="py-1.5 px-2 rounded-xl text-xs font-semibold bg-[#111417] hover:bg-[#22282f] text-gray-400 border border-[#2a3139] transition">
+            ←
+          </button>
+          <button type="button" onclick="openDoneModal('${part.id}')"
+            class="flex-1 py-1.5 px-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-[#0c0f12] transition">
+            Mark Done
+          </button>
+          <button type="button" onclick="openCadFixModal('${part.id}')" title="Flag for CAD Fix"
+            class="py-1.5 px-2.5 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition">
+            CAD Fix
+          </button>
+        `;
+      } else if (part.status === 'cadfix') {
+        actionFooter = `
+          <button type="button" onclick="openRevisionModal('${part.id}', true)"
+            class="w-full py-2 px-3 rounded-xl text-xs font-extrabold bg-emerald-500 hover:bg-emerald-400 text-[#0c0f12] transition">
+            CAD Fixed (Bump ${escapeHTML(part.revision)} → ${escapeHTML(nextRev)} &amp; Re-queue)
+          </button>
+        `;
+      } else if (part.status === 'done') {
+        actionFooter = `
+          <button type="button" onclick="movePartDirect('${part.id}', 'making')"
+            class="flex-1 py-1.5 px-2.5 rounded-xl text-xs font-semibold bg-[#111417] hover:bg-[#22282f] text-gray-300 border border-[#2a3139] transition">
+            Re-open
+          </button>
+        `;
+      }
+
+      const cardBorderClass =
+        part.status === 'cadfix'
+          ? 'border-amber-500/60'
+          : isPastHard
+          ? 'border-rose-500/70 pulse-overdue'
+          : 'border-[#2a3139] hover:border-gray-600';
+
+      return `
+        <article class="bg-[#1a1f24] border ${cardBorderClass} rounded-2xl p-3.5 shadow-md transition">
+          <!-- Header Row -->
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center flex-wrap gap-1.5">
+                <h4 class="text-sm font-bold text-white leading-snug break-all">${escapeHTML(part.partName)}</h4>
+                <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono text-[11px] font-bold">
+                  ${escapeHTML(part.revision)}
+                </span>
+              </div>
+              <div class="text-[11px] text-gray-400 mt-0.5">
+                <span class="text-gray-200 font-medium">${escapeHTML(part.subsystem)}</span> • by ${escapeHTML(part.requester)}
+              </div>
+            </div>
+
+            <!-- Bump Rev & Delete Quick Buttons -->
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="openRevisionModal('${part.id}', false)"
+                title="Bump Rev (${escapeHTML(part.revision)} → ${escapeHTML(nextRev)})"
+                class="px-1.5 py-1 rounded-lg text-[10px] font-mono font-bold bg-[#111417] hover:bg-[#22282f] text-gray-300 hover:text-emerald-300 border border-[#2a3139] transition">
+                ${escapeHTML(part.revision)}→${escapeHTML(nextRev)}
+              </button>
+              <button type="button" onclick="openDeleteModal('${part.id}')" title="Delete part"
+                class="p-1 rounded-lg text-gray-400 hover:text-rose-400 hover:bg-[#22282f] transition">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Specs Badges -->
+          <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#22282f] text-gray-200 border border-[#313944]">
+              ${escapeHTML(part.process)}
+            </span>
+            <span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#111417] text-emerald-300 border border-[#2a3139]">
+              Qty: ${part.qty}${part.spares > 0 ? ` (+${part.spares} spares)` : ''}
+            </span>
+            ${priorityTag}
+          </div>
+
+          <div class="mt-2 text-xs text-gray-300">
+            Material: <span class="font-medium text-white">${escapeHTML(part.material)}</span>
+          </div>
+
+          <!-- Notes -->
+          ${
+            part.notes
+              ? `<p class="mt-2 text-xs text-gray-400 bg-[#111417] border border-[#2a3139]/80 rounded-xl p-2 leading-relaxed">
+                   ${escapeHTML(part.notes)}
+                 </p>`
+              : ''
+          }
+
+          <!-- Deadline & Onshape Link -->
+          ${
+            deadlinePill || cadLinkHTML
+              ? `<div class="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                   <div>${deadlinePill}</div>
+                   <div>${cadLinkHTML}</div>
+                 </div>`
+              : ''
+          }
+
+          <!-- Stage-Specific Status Block -->
+          ${middleStatusBlock}
+
+          <!-- Action Buttons Footer -->
+          <div class="mt-3 pt-2.5 border-t border-[#2a3139] flex items-center gap-1.5">
+            ${actionFooter}
+          </div>
+        </article>
+      `;
+    }
+
+    // Export CSV (All 18 Specified Columns)
+    window.exportCSV = function () {
+      if (parts.length === 0) {
+        showToast('No parts in queue to export.');
+        return;
+      }
+
+      const headers = [
+        'ID',
+        'Part',
+        'Rev',
+        'Subsystem',
+        'Process',
+        'Material',
+        'Qty',
+        'Spares',
+        'Priority',
+        'Status',
+        'Machinist',
+        'Pickup Bin',
+        'CAD Fix Reason',
+        'Requester',
+        'Soft Deadline',
+        'Hard Deadline',
+        'Notes',
+        'CAD Link'
+      ];
+
+      const rows = parts.map((p) => [
+        p.id || '',
+        p.partName || '',
+        p.revision || '',
+        p.subsystem || '',
+        p.process || '',
+        p.material || '',
+        p.qty ?? 1,
+        p.spares ?? 0,
+        p.priority || '',
+        p.status || '',
+        p.machinist || '',
+        p.pickupBin || '',
+        (p.cadFixReason || '').replace(/"/g, '""'),
+        p.requester || '',
+        p.softDeadline || '',
+        p.hardDeadline || '',
+        (p.notes || '').replace(/"/g, '""'),
+        p.cadLink || ''
+      ]);
+
+      const csvBody = [
+        headers.join(','),
+        ...rows.map((row) => row.map((cell) => `"${cell}"`).join(','))
+      ].join('\n');
+
+      const blob = new Blob([csvBody], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `2718_Parts_Queue_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      showToast(`Exported ${parts.length} parts to CSV`);
+    };
+
+    // Load Sample FRC Parts across all 4 columns
+    window.loadDemoParts = async function () {
+      const today = new Date();
+      const offsetDate = (days) => {
+        const d = new Date(today);
+        d.setDate(d.getDate() + days);
+        return d.toISOString().split('T')[0];
+      };
+
+      const sampleParts = [
+        {
+          requester: 'Charles K.',
+          partName: 'Intake_SidePlate_Left',
+          revision: 'v2',
+          subsystem: 'Intake',
+          process: 'CNC',
+          material: '1/4" 6061 Aluminum',
+          qty: 2,
+          spares: 1,
+          priority: 'Comp Critical',
+          cadLink: 'https://cad.onshape.com',
+          softDeadline: offsetDate(1),
+          hardDeadline: offsetDate(2),
+          notes: 'Press-fit 1.125" bearing pockets. Deburr all edges.',
+          status: 'making',
+          machinist: 'Gabe R.',
+          startedAt: Date.now() - 45 * 60000,
+          pickupBin: '',
+          cadFixReason: '',
+          cadFixBy: '',
+          postProcess: { deburred: true, tapped: true, testFitted: false },
+          createdAt: Date.now() - 7200000
+        },
+        {
+          requester: 'Emma W.',
+          partName: 'Flywheel_Hood_Deflector',
+          revision: 'v1',
+          subsystem: 'Shooter',
+          process: '3D print',
+          material: 'PLA+ / PETG',
+          qty: 2,
+          spares: 2,
+          priority: 'Proto ASAP',
+          cadLink: 'https://cad.onshape.com',
+          softDeadline: offsetDate(-2),
+          hardDeadline: offsetDate(-1),
+          notes: '4 walls, 40% gyroid infill, print on side.',
+          status: 'todo',
+          machinist: '',
+          startedAt: null,
+          pickupBin: '',
+          cadFixReason: '',
+          cadFixBy: '',
+          postProcess: { deburred: false, tapped: false, testFitted: false },
+          createdAt: Date.now() - 5400000
+        },
+        {
+          requester: 'Truett B.',
+          partName: 'Elevator_Carriage_Gusset',
+          revision: 'v1',
+          subsystem: 'Arm/Elevator',
+          process: 'CNC',
+          material: '1/8" 6061 Aluminum',
+          qty: 4,
+          spares: 1,
+          priority: 'Normal',
+          cadLink: 'https://cad.onshape.com',
+          softDeadline: offsetDate(2),
+          hardDeadline: offsetDate(4),
+          notes: '10-32 clearance holes on 1" pitch.',
+          status: 'cadfix',
+          machinist: '',
+          startedAt: null,
+          pickupBin: '',
+          cadFixReason: 'Internal pocket corners have 0.03" radius—need dogbones for 1/8" endmill.',
+          cadFixBy: 'Gabe R.',
+          postProcess: { deburred: false, tapped: false, testFitted: false },
+          createdAt: Date.now() - 3600000
+        },
+        {
+          requester: 'Alex M.',
+          partName: 'Bellypan_RIO_Mount',
+          revision: 'v3',
+          subsystem: 'Electronics',
+          process: 'Laser cut',
+          material: '1/4" Polycarbonate',
+          qty: 1,
+          spares: 0,
+          priority: 'Normal',
+          cadLink: 'https://cad.onshape.com',
+          softDeadline: offsetDate(0),
+          hardDeadline: offsetDate(1),
+          notes: 'Keep protective film on until wiring.',
+          status: 'done',
+          machinist: 'Alex M.',
+          startedAt: Date.now() - 10800000,
+          pickupBin: 'Bin A',
+          cadFixReason: '',
+          cadFixBy: '',
+          postProcess: { deburred: true, tapped: false, testFitted: true },
+          createdAt: Date.now() - 14400000
+        }
+      ];
+
+      if (useCloud && partsCollectionRef) {
+        for (const item of sampleParts) {
+          await addDoc(partsCollectionRef, item);
+        }
+      } else {
+        sampleParts.forEach((item, i) => {
+          parts.unshift({ ...item, id: `DEMO-${Date.now().toString(36).toUpperCase()}-${i}` });
+        });
+        sortParts();
+        persistLocal();
+        renderAll();
+      }
+      showToast('Added 4 demo parts across workflow columns');
+    };
+
+    // Modal & Utility Functions
+    window.openModal = function (id) {
+      document.getElementById(id).classList.remove('hidden');
+    };
+
+    window.closeModal = function (id) {
+      document.getElementById(id).classList.add('hidden');
+    };
+
+    function showToast(message) {
+      const toast = document.getElementById('toast');
+      document.getElementById('toastMsg').textContent = message;
+      toast.classList.remove('opacity-0', 'translate-y-2');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => {
+        toast.classList.add('opacity-0', 'translate-y-2');
+      }, 2800);
+    }
+
+    function escapeHTML(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }

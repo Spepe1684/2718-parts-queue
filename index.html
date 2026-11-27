@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2718 Parts Queue — CAD to Shop Workflow</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="tailwind.config.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="min-h-screen flex flex-col selection:bg-emerald-500/20 selection:text-emerald-300">
+
+  <!-- TOP HEADER BAR -->
+  <header class="bg-[#0c0f12] border-b-2 border-emerald-500 sticky top-0 z-30">
+    <div class="max-w-[1750px] mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <!-- Brand & Sync Status -->
+      <div>
+        <div class="flex items-center gap-3">
+          <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+            2718 <span class="text-emerald-400">Parts Queue</span>
+          </h1>
+          <button type="button" onclick="openConfigModal('firebase')" title="Configure Slack & Cloud Sync"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-[#1a1f24] border border-[#2a3139] text-gray-300 hover:border-emerald-400/60 transition">
+            <span id="syncDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            <span id="syncText">Local Shop Mode</span>
+          </button>
+          <span id="slackActivePill" class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+            Slack Ready
+          </span>
+        </div>
+        <p class="text-xs sm:text-sm text-gray-400 mt-0.5">
+          Request a part, track machining &amp; post-processing, and ping Slack when ready for pickup.
+        </p>
+      </div>
+
+      <!-- Live Counters & Action Buttons -->
+      <div class="flex flex-wrap items-center gap-3 sm:gap-5">
+        <!-- 4 Live Counters -->
+        <div class="flex items-center gap-3 sm:gap-5 bg-[#15191d] px-4 py-2 rounded-xl border border-[#2a3139]">
+          <div class="text-center">
+            <div id="kpiToMake" class="text-lg sm:text-2xl font-extrabold text-white leading-none">0</div>
+            <div class="text-[10px] sm:text-[11px] uppercase tracking-wider text-gray-400 font-semibold mt-1">To make</div>
+          </div>
+          <div class="h-7 w-px bg-[#2a3139]"></div>
+          <div class="text-center">
+            <div id="kpiMaking" class="text-lg sm:text-2xl font-extrabold text-emerald-400 leading-none">0</div>
+            <div class="text-[10px] sm:text-[11px] uppercase tracking-wider text-gray-400 font-semibold mt-1">Making</div>
+          </div>
+          <div class="h-7 w-px bg-[#2a3139]"></div>
+          <div class="text-center">
+            <div id="kpiCadFix" class="text-lg sm:text-2xl font-extrabold text-amber-400 leading-none">0</div>
+            <div class="text-[10px] sm:text-[11px] uppercase tracking-wider text-gray-400 font-semibold mt-1">Needs CAD Fix</div>
+          </div>
+          <div class="h-7 w-px bg-[#2a3139]"></div>
+          <div class="text-center">
+            <div id="kpiOverdue" class="text-lg sm:text-2xl font-extrabold text-rose-400 leading-none">0</div>
+            <div class="text-[10px] sm:text-[11px] uppercase tracking-wider text-gray-400 font-semibold mt-1">Past Hard Deadline</div>
+          </div>
+        </div>
+
+        <!-- Header Utility Buttons -->
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="openConfigModal('slack')"
+            class="px-3 py-2 rounded-xl text-xs font-bold bg-[#1a1f24] hover:bg-[#242b32] text-white border border-[#2a3139] hover:border-emerald-400/60 transition flex items-center gap-1.5">
+            <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+            </svg>
+            Slack &amp; Config
+          </button>
+
+          <button type="button" onclick="loadDemoParts()"
+            class="px-3 py-2 rounded-xl text-xs font-semibold bg-[#1a1f24] hover:bg-[#242b32] text-gray-200 border border-[#2a3139] transition">
+            + Demo Parts
+          </button>
+
+          <button type="button" onclick="exportCSV()"
+            class="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 transition flex items-center gap-1.5">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+            </svg>
+            Export CSV
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="flex-1 max-w-[1750px] w-full mx-auto px-4 sm:px-6 py-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+
+    <!-- LEFT SIDEBAR: NEW REQUEST FORM -->
+    <aside class="xl:col-span-3 bg-[#1a1f24] border border-[#2a3139] rounded-2xl p-5 shadow-xl">
+      <div class="flex items-center justify-between mb-4">
+        <h2 class="text-lg font-bold text-white tracking-tight">New request</h2>
+        <button type="button" onclick="resetForm()" class="text-xs text-gray-400 hover:text-emerald-400 transition">Clear</button>
+      </div>
+
+      <form id="partForm" onsubmit="handleCreatePart(event)" class="space-y-3.5">
+        <!-- Requester Name -->
+        <div>
+          <label for="requesterInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Requester Name <span class="text-emerald-400">*</span>
+          </label>
+          <input id="requesterInput" type="text" required placeholder="e.g. Alex M."
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 transition" />
+        </div>
+
+        <!-- Process Selector Buttons -->
+        <div>
+          <label class="block text-xs font-semibold text-gray-300 mb-1">Process</label>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" data-process="3D print" onclick="selectProcess('3D print')"
+              class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-emerald-500 text-[#0c0f12] border-emerald-500">
+              3D print
+            </button>
+            <button type="button" data-process="CNC" onclick="selectProcess('CNC')"
+              class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500">
+              CNC
+            </button>
+            <button type="button" data-process="Laser cut" onclick="selectProcess('Laser cut')"
+              class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500">
+              Laser cut
+            </button>
+            <button type="button" data-process="Other" onclick="selectProcess('Other')"
+              class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500">
+              Other
+            </button>
+          </div>
+        </div>
+
+        <!-- Part Name + Version -->
+        <div class="grid grid-cols-12 gap-2">
+          <div class="col-span-8">
+            <label for="partNameInput" class="block text-xs font-semibold text-gray-300 mb-1">
+              Part Name <span class="text-emerald-400">*</span>
+            </label>
+            <input id="partNameInput" type="text" required placeholder="Intake side plate"
+              class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 transition" />
+          </div>
+          <div class="col-span-4">
+            <label for="revisionInput" class="block text-xs font-semibold text-gray-300 mb-1">
+              Version
+            </label>
+            <input id="revisionInput" type="text" required value="v1" placeholder="v1"
+              class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-2 py-2 text-sm font-mono text-center text-emerald-300 font-bold transition" />
+          </div>
+        </div>
+
+        <!-- Subsystem Tag -->
+        <div>
+          <label for="subsystemSelect" class="block text-xs font-semibold text-gray-300 mb-1">
+            Subsystem
+          </label>
+          <select id="subsystemSelect"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white transition">
+            <option value="Intake">Intake</option>
+            <option value="Drivetrain">Drivetrain</option>
+            <option value="Shooter">Shooter</option>
+            <option value="Arm/Elevator">Arm/Elevator</option>
+            <option value="Electronics">Electronics</option>
+            <option value="Other">Other</option>
+          </select>
+        </div>
+
+        <!-- Material & Stock Thickness -->
+        <div>
+          <label for="materialPreset" class="block text-xs font-semibold text-gray-300 mb-1">
+            Material &amp; Stock Thickness
+          </label>
+          <select id="materialPreset" onchange="handleMaterialPresetChange()"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white transition">
+            <option value="PLA+ / PETG">PLA+ / PETG</option>
+            <option value='1/8" 6061 Aluminum'>1/8" 6061 Aluminum</option>
+            <option value='1/4" 6061 Aluminum'>1/4" 6061 Aluminum</option>
+            <option value='1/4" Polycarbonate'>1/4" Polycarbonate</option>
+            <option value='1/8" Polycarbonate'>1/8" Polycarbonate</option>
+            <option value='1x1x1/8" Al Box Tube'>1x1x1/8" Al Box Tube</option>
+            <option value='2x1x1/8" Al Box Tube'>2x1x1/8" Al Box Tube</option>
+            <option value="Custom">Custom...</option>
+          </select>
+          <input id="customMaterialInput" type="text" placeholder="Specify material & thickness..."
+            class="hidden mt-2 w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 transition" />
+        </div>
+
+        <!-- Quantity + Spare Count Steppers -->
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-xs font-semibold text-gray-300 mb-1">Quantity</label>
+            <div class="flex items-center bg-[#111417] border border-[#2a3139] rounded-xl overflow-hidden">
+              <button type="button" onclick="stepNumber('qtyInput', -1, 1)"
+                class="w-9 h-9 flex items-center justify-center text-gray-300 hover:bg-[#22282f] font-bold text-base transition">−</button>
+              <input id="qtyInput" type="number" value="1" min="1" max="99"
+                class="w-full bg-transparent text-center text-sm font-bold text-white focus:outline-none" />
+              <button type="button" onclick="stepNumber('qtyInput', 1, 1)"
+                class="w-9 h-9 flex items-center justify-center text-gray-300 hover:bg-[#22282f] font-bold text-base transition">+</button>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-300 mb-1">Spares</label>
+            <div class="flex items-center bg-[#111417] border border-[#2a3139] rounded-xl overflow-hidden">
+              <button type="button" onclick="stepNumber('spareInput', -1, 0)"
+                class="w-9 h-9 flex items-center justify-center text-gray-300 hover:bg-[#22282f] font-bold text-base transition">−</button>
+              <input id="spareInput" type="number" value="0" min="0" max="50"
+                class="w-full bg-transparent text-center text-sm font-bold text-emerald-300 focus:outline-none" />
+              <button type="button" onclick="stepNumber('spareInput', 1, 0)"
+                class="w-9 h-9 flex items-center justify-center text-gray-300 hover:bg-[#22282f] font-bold text-base transition">+</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Priority Selector -->
+        <div>
+          <label class="block text-xs font-semibold text-gray-300 mb-1">Priority</label>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button type="button" data-priority="Normal" onclick="selectPriority('Normal')"
+              class="priority-btn py-1.5 px-2 rounded-xl text-xs font-semibold border transition bg-[#22282f] text-white border-emerald-500">
+              Normal
+            </button>
+            <button type="button" data-priority="Proto ASAP" onclick="selectPriority('Proto ASAP')"
+              class="priority-btn py-1.5 px-2 rounded-xl text-xs font-semibold border transition bg-[#111417] text-gray-400 border-[#2a3139] hover:border-amber-500/50">
+              Proto ASAP
+            </button>
+            <button type="button" data-priority="Comp Critical" onclick="selectPriority('Comp Critical')"
+              class="priority-btn py-1.5 px-2 rounded-xl text-xs font-semibold border transition bg-[#111417] text-gray-400 border-[#2a3139] hover:border-rose-500/50">
+              Comp Critical
+            </button>
+          </div>
+        </div>
+
+        <!-- Onshape / CAD Link -->
+        <div>
+          <label for="cadLinkInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Onshape / CAD Link
+          </label>
+          <input id="cadLinkInput" type="url" placeholder="https://cad.onshape.com/documents/..."
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 transition" />
+        </div>
+
+        <!-- Soft & Hard Deadlines -->
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label for="softDeadlineInput" class="block text-xs font-semibold text-gray-300 mb-1">Soft deadline</label>
+            <input id="softDeadlineInput" type="date"
+              class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-2.5 py-2 text-xs text-white transition" />
+          </div>
+          <div>
+            <label for="hardDeadlineInput" class="block text-xs font-semibold text-gray-300 mb-1">Hard deadline</label>
+            <input id="hardDeadlineInput" type="date"
+              class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-2.5 py-2 text-xs text-white transition" />
+          </div>
+        </div>
+
+        <!-- Notes -->
+        <div>
+          <label for="notesInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Notes <span class="text-gray-500 font-normal">(tolerances, hole sizes, tapping...)</span>
+          </label>
+          <textarea id="notesInput" rows="2" placeholder="e.g. Tap #10-32 holes, 1.125&quot; bearing press fit..."
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 transition resize-none"></textarea>
+        </div>
+
+        <!-- Submit -->
+        <button type="submit"
+          class="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-[#0c0f12] font-extrabold text-sm tracking-wide shadow-lg shadow-emerald-500/15 transition">
+          Send to the shop
+        </button>
+      </form>
+    </aside>
+
+    <!-- RIGHT MAIN BOARD: FILTER BAR & 4-COLUMN KANBAN -->
+    <section class="xl:col-span-9 space-y-5">
+
+      <!-- Filter Bar -->
+      <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <!-- Process Pills -->
+        <div id="filterTabs" class="flex flex-wrap items-center gap-2"></div>
+
+        <!-- Search + Hide Done Toggle -->
+        <div class="flex flex-wrap sm:flex-nowrap items-center gap-2.5 flex-1 lg:max-w-xl">
+          <div class="relative flex-1 min-w-[200px]">
+            <svg class="w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+            </svg>
+            <input id="searchInput" type="text" oninput="renderBoard()"
+              placeholder="Search part, requester, subsystem, material, notes, bin..."
+              class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-gray-500 transition" />
+          </div>
+
+          <button id="hideDoneBtn" type="button" onclick="toggleHideDone()"
+            class="px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#2a3139] bg-[#111417] text-gray-300 hover:border-emerald-400/50 transition whitespace-nowrap flex items-center gap-1.5">
+            <span id="hideDoneDot" class="w-2 h-2 rounded-full bg-gray-500"></span>
+            <span>Hide Done</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 4-COLUMN KANBAN GRID -->
+      <div id="kanbanGrid" class="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-4 items-start">
+
+        <!-- COLUMN 1: TO MAKE -->
+        <div class="bg-[#15191d] border border-[#2a3139] rounded-2xl p-3.5">
+          <div class="border-t-2 border-gray-500 pt-2.5 mb-3.5 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-bold text-white">To make</h3>
+              <span id="colCountTodo" class="px-2 py-0.5 rounded-full text-xs font-bold bg-[#22282f] text-gray-300">0</span>
+            </div>
+            <span class="text-[10px] text-gray-500 uppercase tracking-wider font-semibold">Queue</span>
+          </div>
+          <div id="colTodo" class="space-y-3 min-h-[200px]"></div>
+        </div>
+
+        <!-- COLUMN 2: MAKING -->
+        <div class="bg-[#15191d] border border-[#2a3139] rounded-2xl p-3.5">
+          <div class="border-t-2 border-emerald-400 pt-2.5 mb-3.5 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-bold text-white">Making</h3>
+              <span id="colCountMaking" class="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300">0</span>
+            </div>
+            <span class="text-[10px] text-emerald-400/80 uppercase tracking-wider font-semibold">Active</span>
+          </div>
+          <div id="colMaking" class="space-y-3 min-h-[200px]"></div>
+        </div>
+
+        <!-- COLUMN 3: NEEDS CAD FIX -->
+        <div class="bg-[#15191d] border border-amber-500/30 rounded-2xl p-3.5">
+          <div class="border-t-2 border-amber-400 pt-2.5 mb-3.5 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-bold text-amber-200">Needs CAD Fix</h3>
+              <span id="colCountCadFix" class="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300">0</span>
+            </div>
+            <span class="text-[10px] text-amber-400/80 uppercase tracking-wider font-semibold">Action Req</span>
+          </div>
+          <div id="colCadFix" class="space-y-3 min-h-[200px]"></div>
+        </div>
+
+        <!-- COLUMN 4: DONE -->
+        <div id="doneColumnWrapper" class="bg-[#15191d] border border-[#2a3139] rounded-2xl p-3.5">
+          <div class="border-t-2 border-teal-400 pt-2.5 mb-3.5 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-bold text-white">Done</h3>
+              <span id="colCountDone" class="px-2 py-0.5 rounded-full text-xs font-bold bg-teal-500/15 text-teal-300">0</span>
+            </div>
+            <button type="button" onclick="clearCompletedParts()" class="text-[11px] text-gray-400 hover:text-rose-400 transition">
+              Archive / Clear Done
+            </button>
+          </div>
+          <div id="colDone" class="space-y-3 min-h-[200px]"></div>
+        </div>
+
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL 1: CLAIM & START MAKING -->
+  <div id="claimModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl max-w-md w-full p-6 shadow-2xl">
+      <h3 class="text-lg font-bold text-white mb-1">Claim &amp; Start Making</h3>
+      <p id="claimModalPartLabel" class="text-xs text-emerald-400 font-medium mb-4"></p>
+      <div>
+        <label for="claimMachinistInput" class="block text-xs font-semibold text-gray-300 mb-1.5">
+          Machinist / Builder Name <span class="text-emerald-400">*</span>
+        </label>
+        <input id="claimMachinistInput" type="text" placeholder="e.g. Gabe R."
+          onkeydown="if(event.key==='Enter') confirmClaimPart()"
+          class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
+      </div>
+      <div class="flex justify-end gap-2 mt-6">
+        <button type="button" onclick="closeModal('claimModal')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#111417] text-gray-300 border border-[#2a3139]">Cancel</button>
+        <button type="button" onclick="confirmClaimPart()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-[#0c0f12]">Start Job</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: MARK DONE & ASSIGN PICKUP BIN -->
+  <div id="doneModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl max-w-md w-full p-6 shadow-2xl">
+      <h3 class="text-lg font-bold text-white mb-1">Mark Part Done</h3>
+      <p id="doneModalPartLabel" class="text-xs text-emerald-400 font-medium mb-4"></p>
+
+      <div class="space-y-3">
+        <div>
+          <label for="pickupBinInput" class="block text-xs font-semibold text-gray-300 mb-1.5">
+            Pickup Bin / Drop-Off Location <span class="text-emerald-400">*</span>
+          </label>
+          <input id="pickupBinInput" type="text" placeholder="e.g. Bin A, CNC Table, 3D Print Shelf"
+            onkeydown="if(event.key==='Enter') confirmMarkDone()"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
+        </div>
+        <!-- Quick Bin Chips -->
+        <div class="flex flex-wrap gap-1.5">
+          <button type="button" onclick="setBinPreset('Bin A')" class="px-2.5 py-1 rounded-lg text-xs bg-[#111417] hover:bg-[#22282f] border border-[#2a3139] text-gray-300">Bin A</button>
+          <button type="button" onclick="setBinPreset('Bin B')" class="px-2.5 py-1 rounded-lg text-xs bg-[#111417] hover:bg-[#22282f] border border-[#2a3139] text-gray-300">Bin B</button>
+          <button type="button" onclick="setBinPreset('CNC Table')" class="px-2.5 py-1 rounded-lg text-xs bg-[#111417] hover:bg-[#22282f] border border-[#2a3139] text-gray-300">CNC Table</button>
+          <button type="button" onclick="setBinPreset('3D Print Shelf')" class="px-2.5 py-1 rounded-lg text-xs bg-[#111417] hover:bg-[#22282f] border border-[#2a3139] text-gray-300">3D Print Shelf</button>
+          <button type="button" onclick="setBinPreset('Assembly Bench')" class="px-2.5 py-1 rounded-lg text-xs bg-[#111417] hover:bg-[#22282f] border border-[#2a3139] text-gray-300">Assembly Bench</button>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2 mt-6">
+        <button type="button" onclick="closeModal('doneModal')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#111417] text-gray-300 border border-[#2a3139]">Cancel</button>
+        <button type="button" onclick="confirmMarkDone()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-[#0c0f12]">Finish &amp; Notify</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: NEEDS CAD FIX -->
+  <div id="cadFixModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#1a1f24] border border-amber-500/40 rounded-2xl max-w-md w-full p-6 shadow-2xl">
+      <h3 class="text-lg font-bold text-amber-300 mb-1">Flag Part: Needs CAD Fix</h3>
+      <p id="cadFixPartLabel" class="text-xs text-gray-400 mb-4"></p>
+
+      <div class="space-y-3">
+        <div>
+          <label for="cadFixFlaggedByInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Flagged By <span class="text-amber-400">*</span>
+          </label>
+          <input id="cadFixFlaggedByInput" type="text" placeholder="Your name (e.g. Gabe R.)"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-amber-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label for="cadFixReasonInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            What needs to be fixed in CAD? <span class="text-amber-400">*</span>
+          </label>
+          <textarea id="cadFixReasonInput" rows="3" placeholder="e.g. Inner corner radius is smaller than 1/8&quot; endmill, or missing DXF export."
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-amber-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white resize-none"></textarea>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2 mt-6">
+        <button type="button" onclick="closeModal('cadFixModal')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#111417] text-gray-300 border border-[#2a3139]">Cancel</button>
+        <button type="button" onclick="confirmCadFix()" class="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-[#0c0f12]">Send Back to CAD</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: BUMP REVISION / CAD FIXED -->
+  <div id="revisionModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl max-w-md w-full p-6 shadow-2xl">
+      <h3 id="revModalTitle" class="text-lg font-bold text-white mb-1">Bump Part Revision</h3>
+      <p id="revModalSubtitle" class="text-xs text-gray-400 mb-4"></p>
+
+      <div class="space-y-3">
+        <div>
+          <label for="newRevInput" class="block text-xs font-semibold text-gray-300 mb-1">New Version Tag</label>
+          <input id="newRevInput" type="text"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm font-mono text-emerald-300 font-bold" />
+        </div>
+        <div>
+          <label for="newRevLinkInput" class="block text-xs font-semibold text-gray-300 mb-1">Updated Onshape / CAD Link</label>
+          <input id="newRevLinkInput" type="url"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label for="newRevNotesInput" class="block text-xs font-semibold text-gray-300 mb-1">Revision Change Notes</label>
+          <input id="newRevNotesInput" type="text" placeholder="e.g. Added dogbone fillets for 1/8&quot; cutter"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white" />
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2 mt-6">
+        <button type="button" onclick="closeModal('revisionModal')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#111417] text-gray-300 border border-[#2a3139]">Cancel</button>
+        <button type="button" onclick="confirmBumpRevision()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-[#0c0f12]">Re-queue Updated Rev</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 5: DELETE CONFIRMATION -->
+  <div id="deleteModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl max-w-sm w-full p-6 shadow-2xl">
+      <h3 class="text-lg font-bold text-white mb-2">Delete Part Request?</h3>
+      <p id="deleteModalText" class="text-sm text-gray-400 mb-6"></p>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="closeModal('deleteModal')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#111417] text-gray-300 border border-[#2a3139]">Cancel</button>
+        <button type="button" onclick="confirmDeletePart()" class="px-4 py-2 rounded-xl text-xs font-bold bg-rose-500 hover:bg-rose-400 text-white">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 6: SLACK WEBHOOK & FIREBASE CONFIG -->
+  <div id="configModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl max-w-xl w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto space-y-5">
+      <div class="flex items-center justify-between border-b border-[#2a3139] pb-3">
+        <div>
+          <h3 class="text-lg font-bold text-white">Slack &amp; Cloud Sync Configuration</h3>
+          <p class="text-xs text-gray-400">Stored locally on this browser so secrets stay safe on public GitHub Pages.</p>
+        </div>
+        <button type="button" onclick="closeModal('configModal')" class="text-gray-400 hover:text-white text-base px-2">✕</button>
+      </div>
+
+      <!-- Slack Webhook Section -->
+      <div class="space-y-3">
+        <div class="flex items-center justify-between">
+          <h4 class="text-sm font-bold text-emerald-400">1. Slack Incoming Webhook</h4>
+          <button type="button" onclick="sendSlackTestPing()"
+            class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 transition">
+            Send Test Ping
+          </button>
+        </div>
+
+        <div>
+          <label for="slackWebhookInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Slack Webhook URL
+          </label>
+          <input id="slackWebhookInput" type="password" placeholder="https://hooks.slack.com/services/T00000/B00000/XXXXXXX"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-xs font-mono text-white" />
+        </div>
+
+        <div class="bg-[#111417] border border-[#2a3139] rounded-xl p-3 space-y-2">
+          <div class="text-xs font-semibold text-gray-300 mb-1">Trigger Slack notifications on:</div>
+          <label class="flex items-center gap-2.5 text-xs text-gray-300 cursor-pointer">
+            <input id="slackOnNew" type="checkbox" checked class="rounded accent-emerald-500 w-4 h-4" />
+            <span><strong>New Request</strong> submitted to the shop</span>
+          </label>
+          <label class="flex items-center gap-2.5 text-xs text-gray-300 cursor-pointer">
+            <input id="slackOnDone" type="checkbox" checked class="rounded accent-emerald-500 w-4 h-4" />
+            <span><strong>Part Done</strong> + Pickup Bin location</span>
+          </label>
+          <label class="flex items-center gap-2.5 text-xs text-gray-300 cursor-pointer">
+            <input id="slackOnCadFix" type="checkbox" checked class="rounded accent-emerald-500 w-4 h-4" />
+            <span><strong>Needs CAD Fix</strong> flagged by Manufacturing</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Firebase Multi-Device Sync Section -->
+      <div class="space-y-2.5 pt-2 border-t border-[#2a3139]">
+        <h4 class="text-sm font-bold text-white">2. Optional Firebase Multi-Device Sync</h4>
+        <p id="firebaseStatusSummary" class="text-xs text-gray-400 leading-relaxed"></p>
+        <div>
+          <label for="firebaseJsonInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Paste Firebase Web Config JSON (optional)
+          </label>
+          <textarea id="firebaseJsonInput" rows="4" placeholder='{"apiKey": "...", "authDomain": "...", "projectId": "...", "appId": "..."}'
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl p-2.5 text-xs font-mono text-gray-200"></textarea>
+          <p class="text-[11px] text-gray-500 mt-1">
+            Leave blank to use automatic browser localStorage with zero setup. Reloads page if Firebase config changes.
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between pt-3 border-t border-[#2a3139]">
+        <button type="button" onclick="clearSavedConfig()" class="text-xs text-rose-400 hover:underline">
+          Reset Saved Config
+        </button>
+        <div class="flex gap-2">
+          <button type="button" onclick="closeModal('configModal')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#111417] text-gray-300 border border-[#2a3139]">Cancel</button>
+          <button type="button" onclick="saveConfigSettings()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-[#0c0f12]">Save Settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST BANNER -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 pointer-events-none opacity-0 translate-y-2 transition-all duration-200 bg-[#1a1f24] border border-emerald-500/60 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 text-sm font-medium">
+    <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+    <span id="toastMsg">Updated</span>
+  </div>
+
+  <!-- APPLICATION SCRIPT -->
+  <script type="module" src="app.js"></script>
+</body>
+</html>
