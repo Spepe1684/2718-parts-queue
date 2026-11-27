@@ -175,6 +175,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       });
     }
 
+    function priorityLabel(priority) {
+      if (priority === 'Proto ASAP') return 'ASAP';
+      if (priority === 'Comp Critical') return 'Urgent/Critical';
+      return priority || 'Normal';
+    }
+
     // Slack Notification Helper
     async function sendSlackNotification(eventType, text) {
       if (!slackSettings.webhookUrl || !slackSettings.webhookUrl.startsWith('http')) return;
@@ -334,7 +340,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
 
       sendSlackNotification(
         'new',
-        `🛠️ *New Part Request:* *${partName}* (\`${revision}\`) • ${subsystem}\n• *Process:* ${selectedProcess} | *Material:* ${material}\n• *Qty:* ${qty}${spares > 0 ? ` (+${spares} spares)` : ''} | *Priority:* ${selectedPriority}\n• *Requested by:* ${requester}${hardDeadline ? ` | *Hard Deadline:* ${hardDeadline}` : ''}`
+        `🛠️ *New Part Request:* *${partName}* (\`${revision}\`) • ${subsystem}\n• *Process:* ${selectedProcess} | *Material:* ${material}\n• *Qty:* ${qty}${spares > 0 ? ` (+${spares} spares)` : ''} | *Priority:* ${priorityLabel(selectedPriority)}\n• *Requested by:* ${requester}${hardDeadline ? ` | *Hard Deadline:* ${hardDeadline}` : ''}`
       );
 
       showToast(`Queued ${partName} (${revision})`);
@@ -631,6 +637,16 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       renderAll();
     };
 
+    window.clearAdvancedFilters = function () {
+      document.getElementById('subsystemFilter').value = 'All';
+      document.getElementById('priorityFilter').value = 'All';
+      document.getElementById('stageFilter').value = 'All';
+      document.getElementById('deadlineFilter').value = 'All';
+      document.getElementById('searchInput').value = '';
+      activeProcessFilter = 'All';
+      renderAll();
+    };
+
     window.toggleHideDone = function () {
       hideDone = !hideDone;
       const btn = document.getElementById('hideDoneBtn');
@@ -653,7 +669,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
 
     // Deadline & Elapsed Helpers
     function getDeadlineInfo(part) {
-      const todayStr = new Date().toISOString().split('T')[0];
+      const today = new Date();
+      const todayStr = [
+        today.getFullYear(),
+        String(today.getMonth() + 1).padStart(2, '0'),
+        String(today.getDate()).padStart(2, '0'),
+      ].join('-');
       const isPastHard = Boolean(part.hardDeadline && part.hardDeadline < todayStr && part.status !== 'done');
       const isDueToday = Boolean(part.hardDeadline && part.hardDeadline === todayStr && part.status !== 'done');
       return { isPastHard, isDueToday };
@@ -711,13 +732,50 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
           `;
         })
         .join('');
+
+      const subsystemFilter = document.getElementById('subsystemFilter');
+      const selectedSubsystem = subsystemFilter.value || 'All';
+      const subsystems = [...new Set(parts.map((p) => p.subsystem).filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b));
+      subsystemFilter.innerHTML = [
+        '<option value="All">All subsystems</option>',
+        ...subsystems.map((subsystem) =>
+          `<option value="${escapeHTML(subsystem)}">${escapeHTML(subsystem)}</option>`
+        ),
+      ].join('');
+      subsystemFilter.value = subsystems.includes(selectedSubsystem) ? selectedSubsystem : 'All';
     }
 
     window.renderBoard = function () {
       const query = document.getElementById('searchInput').value.toLowerCase().trim();
+      const subsystemFilter = document.getElementById('subsystemFilter').value;
+      const priorityFilter = document.getElementById('priorityFilter').value;
+      const stageFilter = document.getElementById('stageFilter').value;
+      const deadlineFilter = document.getElementById('deadlineFilter').value;
+      const today = new Date();
+      const todayStr = [
+        today.getFullYear(),
+        String(today.getMonth() + 1).padStart(2, '0'),
+        String(today.getDate()).padStart(2, '0'),
+      ].join('-');
+      const nextWeek = new Date(today);
+      nextWeek.setDate(nextWeek.getDate() + 7);
+      const nextWeekStr = [
+        nextWeek.getFullYear(),
+        String(nextWeek.getMonth() + 1).padStart(2, '0'),
+        String(nextWeek.getDate()).padStart(2, '0'),
+      ].join('-');
 
       const filtered = parts.filter((p) => {
         if (activeProcessFilter !== 'All' && p.process !== activeProcessFilter) return false;
+        if (subsystemFilter !== 'All' && p.subsystem !== subsystemFilter) return false;
+        if (priorityFilter !== 'All' && p.priority !== priorityFilter) return false;
+        if (stageFilter !== 'All' && p.status !== stageFilter) return false;
+        if (deadlineFilter === 'Overdue' && !getDeadlineInfo(p).isPastHard) return false;
+        if (deadlineFilter === 'Due today' && p.hardDeadline !== todayStr) return false;
+        if (deadlineFilter === 'Next 7 days' &&
+          (!p.hardDeadline || p.hardDeadline < todayStr || p.hardDeadline > nextWeekStr)) return false;
+        if (deadlineFilter === 'No deadline' && p.hardDeadline) return false;
         if (query) {
           const blob = `${p.partName} ${p.requester} ${p.subsystem} ${p.material} ${p.notes} ${p.pickupBin || ''} ${p.machinist || ''} ${p.revision}`.toLowerCase();
           if (!blob.includes(query)) return false;
@@ -761,9 +819,9 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       // Priority Tag
       let priorityTag = '';
       if (part.priority === 'Comp Critical') {
-        priorityTag = `<span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40">Comp Critical</span>`;
+        priorityTag = `<span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40">${priorityLabel(part.priority)}</span>`;
       } else if (part.priority === 'Proto ASAP') {
-        priorityTag = `<span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40">Proto ASAP</span>`;
+        priorityTag = `<span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40">${priorityLabel(part.priority)}</span>`;
       }
 
       // Deadline Pill

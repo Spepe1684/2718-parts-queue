@@ -220,11 +220,11 @@
             </button>
             <button type="button" data-priority="Proto ASAP" onclick="selectPriority('Proto ASAP')"
               class="priority-btn py-1.5 px-2 rounded-xl text-xs font-semibold border transition bg-[#111417] text-gray-400 border-[#2a3139] hover:border-amber-500/50">
-              Proto ASAP
+              ASAP
             </button>
             <button type="button" data-priority="Comp Critical" onclick="selectPriority('Comp Critical')"
               class="priority-btn py-1.5 px-2 rounded-xl text-xs font-semibold border transition bg-[#111417] text-gray-400 border-[#2a3139] hover:border-rose-500/50">
-              Comp Critical
+              Urgent/Critical
             </button>
           </div>
         </div>
@@ -273,12 +273,47 @@
     <section class="xl:col-span-9 space-y-5">
 
       <!-- Filter Bar -->
-      <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl p-4 space-y-3">
         <!-- Process Pills -->
         <div id="filterTabs" class="flex flex-wrap items-center gap-2"></div>
 
+        <!-- Advanced Filters -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2">
+          <select id="subsystemFilter" onchange="renderBoard()"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-xs text-white">
+            <option value="All">All subsystems</option>
+          </select>
+          <select id="priorityFilter" onchange="renderBoard()"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-xs text-white">
+            <option value="All">All priorities</option>
+            <option value="Normal">Normal</option>
+            <option value="Proto ASAP">ASAP</option>
+            <option value="Comp Critical">Urgent/Critical</option>
+          </select>
+          <select id="stageFilter" onchange="renderBoard()"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-xs text-white">
+            <option value="All">All stages</option>
+            <option value="todo">To make</option>
+            <option value="making">Making</option>
+            <option value="cadfix">Needs CAD Fix</option>
+            <option value="done">Done</option>
+          </select>
+          <select id="deadlineFilter" onchange="renderBoard()"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-xs text-white">
+            <option value="All">All deadlines</option>
+            <option value="Overdue">Overdue</option>
+            <option value="Due today">Due today</option>
+            <option value="Next 7 days">Due next 7 days</option>
+            <option value="No deadline">No hard deadline</option>
+          </select>
+          <button type="button" onclick="clearAdvancedFilters()"
+            class="px-3 py-2 rounded-xl text-xs font-semibold border border-[#2a3139] bg-[#111417] text-gray-300 hover:border-emerald-400/50 transition">
+            Clear filters
+          </button>
+        </div>
+
         <!-- Search + Hide Done Toggle -->
-        <div class="flex flex-wrap sm:flex-nowrap items-center gap-2.5 flex-1 lg:max-w-xl">
+        <div class="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
           <div class="relative flex-1 min-w-[200px]">
             <svg class="w-4 h-4 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
