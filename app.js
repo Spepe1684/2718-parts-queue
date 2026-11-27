@@ -735,8 +735,11 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
 
       const subsystemFilter = document.getElementById('subsystemFilter');
       const selectedSubsystem = subsystemFilter.value || 'All';
-      const subsystems = [...new Set(parts.map((p) => p.subsystem).filter(Boolean))]
+      const standardSubsystems = ['Intake', 'Drivetrain', 'Shooter', 'Arm/Elevator', 'Electronics', 'Other'];
+      const customSubsystems = [...new Set(parts.map((p) => p.subsystem).filter(Boolean))]
+        .filter((subsystem) => !standardSubsystems.includes(subsystem))
         .sort((a, b) => a.localeCompare(b));
+      const subsystems = [...standardSubsystems, ...customSubsystems];
       subsystemFilter.innerHTML = [
         '<option value="All">All subsystems</option>',
         ...subsystems.map((subsystem) =>
