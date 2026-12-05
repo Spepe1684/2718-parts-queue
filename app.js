@@ -19,7 +19,17 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       PARTS: 'frc2718_parts_queue_v3',
       LAST_USER: 'frc2718_last_user_v3',
       SLACK_CFG: 'frc2718_slack_cfg_v3',
-      FIREBASE_CFG: 'frc2718_firebase_cfg_v3'
+      FIREBASE_CFG: 'frc2718_firebase_cfg_v3',
+      TOLERANCE_DEFAULTS: 'frc2718_tolerance_defaults_v1'
+    };
+
+    const DEFAULT_TOLERANCE_DEFAULTS = {
+      'Hand tools': 0.0625,
+      CNC: 0.005,
+      'Laser cut': 0.005,
+      Lathe: 0.005,
+      '3D print': 0.005,
+      Other: 0.0625
     };
 
     // App State
@@ -44,10 +54,13 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       onDone: true,
       onCadFix: true
     };
+    let toleranceDefaults = { ...DEFAULT_TOLERANCE_DEFAULTS };
 
     // Bootstrap
     window.addEventListener('DOMContentLoaded', async () => {
       loadSlackSettings();
+      loadToleranceDefaults();
+      updateToleranceInput();
 
       const lastUser = localStorage.getItem(STORAGE_KEYS.LAST_USER);
       if (lastUser) {
@@ -67,6 +80,25 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         // ignore parse errors
       }
       updateSlackBadge();
+    }
+
+    function loadToleranceDefaults() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.TOLERANCE_DEFAULTS) || 'null');
+        if (saved && typeof saved === 'object') {
+          for (const process of Object.keys(DEFAULT_TOLERANCE_DEFAULTS)) {
+            const value = Number(saved[process]);
+            if (Number.isFinite(value) && value > 0) toleranceDefaults[process] = value;
+          }
+        }
+      } catch {
+        // Keep the built-in defaults when saved settings are invalid.
+      }
+    }
+
+    function updateToleranceInput() {
+      const input = document.getElementById('toleranceInput');
+      if (input) input.value = toleranceDefaults[selectedProcess];
     }
 
     function updateSlackBadge() {
@@ -169,6 +201,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     function sortParts() {
       const prioRank = { 'Comp Critical': 0, 'Proto ASAP': 1, 'Normal': 2 };
       parts.sort((a, b) => {
+        const impactDiff = (Number(b.blockedCount) || 0) - (Number(a.blockedCount) || 0);
+        if (impactDiff !== 0) return impactDiff;
         const pDiff = (prioRank[a.priority] ?? 2) - (prioRank[b.priority] ?? 2);
         if (pDiff !== 0) return pDiff;
         return (b.createdAt || 0) - (a.createdAt || 0);
@@ -224,6 +258,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     // Form Controls
     window.selectProcess = function (proc) {
       selectedProcess = proc;
+      updateToleranceInput();
       document.querySelectorAll('.process-btn').forEach((btn) => {
         const active = btn.dataset.process === proc;
         btn.className = active
@@ -268,6 +303,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       document.getElementById('revisionInput').value = 'v1';
       document.getElementById('qtyInput').value = '1';
       document.getElementById('spareInput').value = '0';
+      document.getElementById('blockedCountInput').value = '0';
+      updateToleranceInput();
       document.getElementById('cadLinkInput').value = '';
       document.getElementById('softDeadlineInput').value = '';
       document.getElementById('hardDeadlineInput').value = '';
@@ -288,6 +325,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       const material = presetMat === 'Custom' ? (customMat || 'Custom Material') : presetMat;
       const qty = Math.max(1, parseInt(document.getElementById('qtyInput').value, 10) || 1);
       const spares = Math.max(0, parseInt(document.getElementById('spareInput').value, 10) || 0);
+      const blockedCount = Math.max(0, parseInt(document.getElementById('blockedCountInput').value, 10) || 0);
+      const tolerance = Number(document.getElementById('toleranceInput').value);
       const cadLink = document.getElementById('cadLinkInput').value.trim();
       const softDeadline = document.getElementById('softDeadlineInput').value;
       const hardDeadline = document.getElementById('hardDeadlineInput').value;
@@ -295,6 +334,10 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
 
       if (!requester || !partName) {
         showToast('Requester name and part name are required.');
+        return;
+      }
+      if (!Number.isFinite(tolerance) || tolerance <= 0) {
+        showToast('Enter a tolerance greater than 0 inches.');
         return;
       }
 
@@ -309,6 +352,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         material,
         qty,
         spares,
+        blockedCount,
+        tolerance,
         priority: selectedPriority,
         cadLink,
         softDeadline,
@@ -573,6 +618,16 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       }
     }
 
+    window.updateBlockedCount = async function (id, input) {
+      const blockedCount = Number(input.value);
+      if (!Number.isInteger(blockedCount) || blockedCount < 0 || blockedCount > 999) {
+        showToast('Enter a whole number from 0 to 999 for things unblocked.');
+        input.value = parts.find((part) => part.id === id)?.blockedCount ?? 0;
+        return;
+      }
+      await updatePartFields(id, { blockedCount });
+    };
+
     // Config Modal Handlers
     window.openConfigModal = function (focusTab) {
       document.getElementById('slackWebhookInput').value = slackSettings.webhookUrl || '';
@@ -580,6 +635,9 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       document.getElementById('slackOnDone').checked = slackSettings.onDone !== false;
       document.getElementById('slackOnCadFix').checked = slackSettings.onCadFix !== false;
       document.getElementById('firebaseJsonInput').value = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG) || '';
+      for (const [process, value] of Object.entries(toleranceDefaults)) {
+        document.getElementById(`toleranceDefault${process.replace(/[^a-z]/gi, '')}`).value = value;
+      }
       openModal('configModal');
       if (focusTab === 'slack') {
         setTimeout(() => document.getElementById('slackWebhookInput').focus(), 50);
@@ -587,6 +645,17 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     };
 
     window.saveConfigSettings = function () {
+      const nextToleranceDefaults = {};
+      for (const process of Object.keys(DEFAULT_TOLERANCE_DEFAULTS)) {
+        const inputId = `toleranceDefault${process.replace(/[^a-z]/gi, '')}`;
+        const value = Number(document.getElementById(inputId).value);
+        if (!Number.isFinite(value) || value <= 0) {
+          showToast(`Enter a valid ${process} default tolerance greater than 0.`);
+          return;
+        }
+        nextToleranceDefaults[process] = value;
+      }
+
       slackSettings = {
         webhookUrl: document.getElementById('slackWebhookInput').value.trim(),
         onNew: document.getElementById('slackOnNew').checked,
@@ -595,6 +664,11 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       };
       localStorage.setItem(STORAGE_KEYS.SLACK_CFG, JSON.stringify(slackSettings));
       updateSlackBadge();
+      const currentTolerance = Number(document.getElementById('toleranceInput').value);
+      const previousDefault = toleranceDefaults[selectedProcess];
+      toleranceDefaults = nextToleranceDefaults;
+      localStorage.setItem(STORAGE_KEYS.TOLERANCE_DEFAULTS, JSON.stringify(toleranceDefaults));
+      if (currentTolerance === previousDefault) updateToleranceInput();
 
       const prevFb = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG) || '';
       const nextFb = document.getElementById('firebaseJsonInput').value.trim();
@@ -625,7 +699,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     window.clearSavedConfig = function () {
       localStorage.removeItem(STORAGE_KEYS.SLACK_CFG);
       localStorage.removeItem(STORAGE_KEYS.FIREBASE_CFG);
+      localStorage.removeItem(STORAGE_KEYS.TOLERANCE_DEFAULTS);
       slackSettings = { webhookUrl: '', onNew: true, onDone: true, onCadFix: true };
+      const currentTolerance = Number(document.getElementById('toleranceInput').value);
+      const previousDefault = toleranceDefaults[selectedProcess];
+      toleranceDefaults = { ...DEFAULT_TOLERANCE_DEFAULTS };
+      if (currentTolerance === previousDefault) updateToleranceInput();
       updateSlackBadge();
       closeModal('configModal');
       showToast('Reset saved Slack & Firebase settings');
@@ -710,7 +789,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     }
 
     function renderFilterPills() {
-      const tabs = ['All', '3D print', 'CNC', 'Laser cut', 'Other'];
+      const tabs = ['All', '3D print', 'CNC', 'Laser cut', 'Lathe', 'Hand tools', 'Other'];
       const container = document.getElementById('filterTabs');
 
       container.innerHTML = tabs
@@ -1002,11 +1081,19 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
             <span class="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#111417] text-emerald-300 border border-[#2a3139]">
               Qty: ${part.qty}${part.spares > 0 ? ` (+${part.spares} spares)` : ''}
             </span>
+            <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500/10 text-amber-200 border border-amber-500/30">
+              Unblocks
+              <input aria-label="Things this part unblocks" type="number" min="0" max="999" step="1"
+                value="${Number(part.blockedCount) || 0}" onchange="updateBlockedCount('${part.id}', this)"
+                class="w-10 bg-transparent text-center text-amber-100 focus:outline-none" />
+            </label>
             ${priorityTag}
           </div>
 
           <div class="mt-2 text-xs text-gray-300">
             Material: <span class="font-medium text-white">${escapeHTML(part.material)}</span>
+            <span class="text-gray-500 mx-1">•</span>
+            Tolerance: <span class="font-medium text-white">±${Number(part.tolerance ?? toleranceDefaults[part.process] ?? DEFAULT_TOLERANCE_DEFAULTS.Other)}&quot;</span>
           </div>
 
           <!-- Notes -->
@@ -1039,7 +1126,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       `;
     }
 
-    // Export CSV (All 18 Specified Columns)
+    // Export CSV
     window.exportCSV = function () {
       if (parts.length === 0) {
         showToast('No parts in queue to export.');
@@ -1055,6 +1142,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         'Material',
         'Qty',
         'Spares',
+        'Things Unblocked',
+        'Tolerance (± inches)',
         'Priority',
         'Status',
         'Machinist',
@@ -1076,6 +1165,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         p.material || '',
         p.qty ?? 1,
         p.spares ?? 0,
+        p.blockedCount ?? 0,
+        p.tolerance ?? toleranceDefaults[p.process] ?? DEFAULT_TOLERANCE_DEFAULTS.Other,
         p.priority || '',
         p.status || '',
         p.machinist || '',
@@ -1125,6 +1216,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
           material: '1/4" 6061 Aluminum',
           qty: 2,
           spares: 1,
+          blockedCount: 6,
+          tolerance: 0.005,
           priority: 'Comp Critical',
           cadLink: 'https://cad.onshape.com',
           softDeadline: offsetDate(1),
@@ -1148,6 +1241,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
           material: 'PLA+ / PETG',
           qty: 2,
           spares: 2,
+          blockedCount: 2,
+          tolerance: 0.005,
           priority: 'Proto ASAP',
           cadLink: 'https://cad.onshape.com',
           softDeadline: offsetDate(-2),
@@ -1171,6 +1266,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
           material: '1/8" 6061 Aluminum',
           qty: 4,
           spares: 1,
+          blockedCount: 1,
+          tolerance: 0.005,
           priority: 'Normal',
           cadLink: 'https://cad.onshape.com',
           softDeadline: offsetDate(2),
@@ -1194,6 +1291,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
           material: '1/4" Polycarbonate',
           qty: 1,
           spares: 0,
+          blockedCount: 0,
+          tolerance: 0.005,
           priority: 'Normal',
           cadLink: 'https://cad.onshape.com',
           softDeadline: offsetDate(0),

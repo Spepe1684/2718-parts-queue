@@ -109,7 +109,7 @@
         <!-- Process Selector Buttons -->
         <div>
           <label class="block text-xs font-semibold text-gray-300 mb-1">Process</label>
-          <div class="grid grid-cols-2 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <button type="button" data-process="3D print" onclick="selectProcess('3D print')"
               class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-emerald-500 text-[#0c0f12] border-emerald-500">
               3D print
@@ -121,6 +121,14 @@
             <button type="button" data-process="Laser cut" onclick="selectProcess('Laser cut')"
               class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500">
               Laser cut
+            </button>
+            <button type="button" data-process="Lathe" onclick="selectProcess('Lathe')"
+              class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500">
+              Lathe
+            </button>
+            <button type="button" data-process="Hand tools" onclick="selectProcess('Hand tools')"
+              class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500">
+              Hand tools
             </button>
             <button type="button" data-process="Other" onclick="selectProcess('Other')"
               class="process-btn py-2 px-2.5 rounded-xl text-xs font-bold border transition text-center bg-[#111417] text-gray-300 border-[#2a3139] hover:border-gray-500">
@@ -207,6 +215,21 @@
               <button type="button" onclick="stepNumber('spareInput', 1, 0)"
                 class="w-9 h-9 flex items-center justify-center text-gray-300 hover:bg-[#22282f] font-bold text-base transition">+</button>
             </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label for="blockedCountInput" class="block text-xs font-semibold text-gray-300 mb-1">Things this unblocks</label>
+            <input id="blockedCountInput" type="number" value="0" min="0" max="999" step="1"
+              class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white transition" />
+            <p class="text-[10px] text-gray-500 mt-1">Team estimate; higher counts sort first.</p>
+          </div>
+          <div>
+            <label for="toleranceInput" class="block text-xs font-semibold text-gray-300 mb-1">Tolerance (± inches)</label>
+            <input id="toleranceInput" type="number" min="0.0001" step="any" required
+              class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-sm text-white transition" />
+            <p class="text-[10px] text-gray-500 mt-1">Starts from the process default below.</p>
           </div>
         </div>
 
@@ -557,6 +580,39 @@
             <span><strong>Needs CAD Fix</strong> flagged by Manufacturing</span>
           </label>
         </div>
+      </div>
+
+      <!-- Manufacturing Defaults -->
+      <div class="space-y-3 pt-2 border-t border-[#2a3139]">
+        <h4 class="text-sm font-bold text-white">Manufacturing tolerance defaults (± inches)</h4>
+        <p class="text-[11px] text-amber-300">Suggested starting values only. Confirm realistic tolerances with the manufacturing team and verify each part's requirements.</p>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <label class="text-[11px] text-gray-300">Hand tools
+            <input id="toleranceDefaultHandtools" type="number" min="0.0001" step="any"
+              class="mt-1 w-full bg-[#111417] border border-[#2a3139] rounded-lg px-2.5 py-2 text-xs text-white" />
+          </label>
+          <label class="text-[11px] text-gray-300">CNC
+            <input id="toleranceDefaultCNC" type="number" min="0.0001" step="any"
+              class="mt-1 w-full bg-[#111417] border border-[#2a3139] rounded-lg px-2.5 py-2 text-xs text-white" />
+          </label>
+          <label class="text-[11px] text-gray-300">Laser cut
+            <input id="toleranceDefaultLasercut" type="number" min="0.0001" step="any"
+              class="mt-1 w-full bg-[#111417] border border-[#2a3139] rounded-lg px-2.5 py-2 text-xs text-white" />
+          </label>
+          <label class="text-[11px] text-gray-300">Lathe
+            <input id="toleranceDefaultLathe" type="number" min="0.0001" step="any"
+              class="mt-1 w-full bg-[#111417] border border-[#2a3139] rounded-lg px-2.5 py-2 text-xs text-white" />
+          </label>
+          <label class="text-[11px] text-gray-300">3D print
+            <input id="toleranceDefault3Dprint" type="number" min="0.0001" step="any"
+              class="mt-1 w-full bg-[#111417] border border-[#2a3139] rounded-lg px-2.5 py-2 text-xs text-white" />
+          </label>
+          <label class="text-[11px] text-gray-300">Other
+            <input id="toleranceDefaultOther" type="number" min="0.0001" step="any"
+              class="mt-1 w-full bg-[#111417] border border-[#2a3139] rounded-lg px-2.5 py-2 text-xs text-white" />
+          </label>
+        </div>
+        <p class="text-[10px] text-gray-500">Defaults are saved in this browser. Each request stores its own tolerance.</p>
       </div>
 
       <!-- Firebase Multi-Device Sync Section -->
