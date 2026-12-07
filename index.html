@@ -19,10 +19,10 @@
           <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             2718 <span class="text-emerald-400">Parts Queue</span>
           </h1>
-          <button type="button" onclick="openConfigModal('firebase')" title="Configure Slack & Cloud Sync"
+          <button type="button" onclick="openConfigModal('supabase')" title="Configure Slack & Supabase"
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-[#1a1f24] border border-[#2a3139] text-gray-300 hover:border-emerald-400/60 transition">
             <span id="syncDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span id="syncText">Local Shop Mode</span>
+            <span id="syncText">Supabase Setup Needed</span>
           </button>
           <span id="slackActivePill" class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
             Slack Ready
@@ -536,13 +536,13 @@
     </div>
   </div>
 
-  <!-- MODAL 6: SLACK WEBHOOK & FIREBASE CONFIG -->
+  <!-- MODAL 6: SLACK WEBHOOK & SUPABASE CONFIG -->
   <div id="configModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-[#1a1f24] border border-[#2a3139] rounded-2xl max-w-xl w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto space-y-5">
       <div class="flex items-center justify-between border-b border-[#2a3139] pb-3">
         <div>
-          <h3 class="text-lg font-bold text-white">Slack &amp; Cloud Sync Configuration</h3>
-          <p class="text-xs text-gray-400">Stored locally on this browser so secrets stay safe on public GitHub Pages.</p>
+          <h3 class="text-lg font-bold text-white">Slack &amp; Supabase Configuration</h3>
+          <p class="text-xs text-gray-400">Supabase project settings are stored in this browser; enter them once on each device.</p>
         </div>
         <button type="button" onclick="closeModal('configModal')" class="text-gray-400 hover:text-white text-base px-2">✕</button>
       </div>
@@ -615,18 +615,25 @@
         <p class="text-[10px] text-gray-500">Defaults are saved in this browser. Each request stores its own tolerance.</p>
       </div>
 
-      <!-- Firebase Multi-Device Sync Section -->
+      <!-- Supabase Shared Queue Section -->
       <div class="space-y-2.5 pt-2 border-t border-[#2a3139]">
-        <h4 class="text-sm font-bold text-white">2. Optional Firebase Multi-Device Sync</h4>
-        <p id="firebaseStatusSummary" class="text-xs text-gray-400 leading-relaxed"></p>
+        <h4 class="text-sm font-bold text-white">Supabase shared parts queue</h4>
+        <p id="supabaseStatusSummary" class="text-xs text-gray-400 leading-relaxed"></p>
         <div>
-          <label for="firebaseJsonInput" class="block text-xs font-semibold text-gray-300 mb-1">
-            Paste Firebase Web Config JSON (optional)
+          <label for="supabaseUrlInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Supabase project URL
           </label>
-          <textarea id="firebaseJsonInput" rows="4" placeholder='{"apiKey": "...", "authDomain": "...", "projectId": "...", "appId": "..."}'
-            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl p-2.5 text-xs font-mono text-gray-200"></textarea>
-          <p class="text-[11px] text-gray-500 mt-1">
-            Leave blank to use automatic browser localStorage with zero setup. Reloads page if Firebase config changes.
+          <input id="supabaseUrlInput" type="url" placeholder="https://your-project.supabase.co"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-xs font-mono text-white" />
+        </div>
+        <div>
+          <label for="supabaseAnonKeyInput" class="block text-xs font-semibold text-gray-300 mb-1">
+            Public anon / publishable key
+          </label>
+          <input id="supabaseAnonKeyInput" type="password" autocomplete="off" placeholder="Paste the project's public key"
+            class="w-full bg-[#111417] border border-[#2a3139] focus:border-emerald-400 focus:outline-none rounded-xl px-3 py-2 text-xs font-mono text-white" />
+          <p class="text-[11px] text-amber-300 mt-1">
+            Never use a secret or service-role key in the browser. The public queue policies allow anyone to read and change its records.
           </p>
         </div>
       </div>

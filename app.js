@@ -1,25 +1,9 @@
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
-    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-    import { getFirestore, collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
-
-    /**
-     * Optional hardcoded Firebase config for team deployment.
-     * Can also be pasted directly inside the 'Slack & Config' UI modal.
-     */
-    const DEFAULT_FIREBASE_CONFIG = {
-      apiKey: "",
-      authDomain: "",
-      projectId: "",
-      storageBucket: "",
-      messagingSenderId: "",
-      appId: ""
-    };
+    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
     const STORAGE_KEYS = {
-      PARTS: 'frc2718_parts_queue_v3',
       LAST_USER: 'frc2718_last_user_v3',
       SLACK_CFG: 'frc2718_slack_cfg_v3',
-      FIREBASE_CFG: 'frc2718_firebase_cfg_v3',
+      SUPABASE_CFG: 'frc2718_supabase_cfg_v1',
       TOLERANCE_DEFAULTS: 'frc2718_tolerance_defaults_v1'
     };
 
@@ -39,10 +23,9 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     let activeProcessFilter = 'All';
     let hideDone = false;
 
-    // Cloud Sync State
-    let useCloud = false;
-    let db = null;
-    let partsCollectionRef = null;
+    // Supabase Sync State
+    let supabase = null;
+    let backendReady = false;
 
     // Active Modal Target IDs
     let activeModalPartId = null;
@@ -112,89 +95,116 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     }
 
     async function initStorageBackend() {
+      let config;
       try {
-        let fbConfig = null;
-        const savedFbRaw = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG);
-        if (savedFbRaw) {
-          fbConfig = JSON.parse(savedFbRaw);
-        } else if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-          fbConfig = JSON.parse(__firebase_config);
-        } else if (DEFAULT_FIREBASE_CONFIG.apiKey) {
-          fbConfig = DEFAULT_FIREBASE_CONFIG;
-        }
-
-        if (fbConfig && fbConfig.apiKey) {
-          const app = initializeApp(fbConfig);
-          const auth = getAuth(app);
-          db = getFirestore(app);
-          const appId = typeof __app_id !== 'undefined' ? __app_id : 'frc-2718-parts-queue';
-
-          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            await signInWithCustomToken(auth, __initial_auth_token);
-          } else {
-            await signInAnonymously(auth);
-          }
-
-          onAuthStateChanged(auth, (user) => {
-            if (!user) return;
-            useCloud = true;
-            partsCollectionRef = collection(db, 'artifacts', appId, 'public', 'data', 'parts_queue_v3');
-            setSyncStatusUI(true);
-
-            onSnapshot(
-              partsCollectionRef,
-              (snap) => {
-                parts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-                sortParts();
-                renderAll();
-              },
-              (err) => {
-                console.error('Firestore listener fallback:', err);
-                fallbackToLocal();
-              }
-            );
-          });
-        } else {
-          fallbackToLocal();
-        }
+        config = JSON.parse(localStorage.getItem(STORAGE_KEYS.SUPABASE_CFG) || 'null');
       } catch (err) {
-        console.warn('Using localStorage mode:', err);
-        fallbackToLocal();
+        console.error('Invalid saved Supabase configuration:', err);
+        setSyncStatusUI('error', 'Saved Supabase settings could not be read. Re-enter the project URL and public key.');
+        return;
+      }
+
+      if (!config?.url || !config?.anonKey) {
+        setSyncStatusUI('unconfigured');
+        renderAll();
+        return;
+      }
+
+      try {
+        const projectUrl = new URL(config.url);
+        if (!['https:', 'http:'].includes(projectUrl.protocol)) {
+          throw new Error('Supabase URL must use HTTP or HTTPS.');
+        }
+
+        setSyncStatusUI('connecting');
+        supabase = createClient(config.url, config.anonKey);
+        await reloadPartsFromSupabase();
+        backendReady = true;
+        setSyncStatusUI('connected');
+        renderAll();
+        subscribeToParts();
+      } catch (err) {
+        backendReady = false;
+        console.error('Supabase connection failed:', err);
+        setSyncStatusUI('error', 'Supabase is unreachable or access was denied. Check the URL, public key, schema, and RLS policies.');
+        renderAll();
       }
     }
 
-    function fallbackToLocal() {
-      useCloud = false;
-      setSyncStatusUI(false);
-      try {
-        const raw = localStorage.getItem(STORAGE_KEYS.PARTS);
-        parts = raw ? JSON.parse(raw) : [];
-      } catch {
-        parts = [];
-      }
+    async function reloadPartsFromSupabase() {
+      const { data, error } = await supabase
+        .from('parts')
+        .select('id, part_data')
+        .order('created_at', { ascending: true });
+      if (error) throw error;
+      parts = data.map((row) => ({ ...row.part_data, id: row.id }));
+      sortParts();
+    }
+
+    async function insertParts(newParts) {
+      if (!backendReady || !supabase) throw new Error('Supabase is not connected.');
+      const rows = newParts.map(({ id, ...partData }) => ({ part_data: partData }));
+      const { data, error } = await supabase.from('parts').insert(rows).select('id, part_data');
+      if (error) throw error;
+      parts.push(...data.map((row) => ({ ...row.part_data, id: row.id })));
       sortParts();
       renderAll();
     }
 
-    function persistLocal() {
-      if (!useCloud) {
-        localStorage.setItem(STORAGE_KEYS.PARTS, JSON.stringify(parts));
+    async function deleteParts(ids) {
+      if (!backendReady || !supabase) throw new Error('Supabase is not connected.');
+      const { data, error } = await supabase.from('parts').delete().in('id', ids).select('id');
+      if (error) throw error;
+      if (data.length !== ids.length) {
+        throw new Error('Supabase did not delete all requested part rows.');
       }
     }
 
-    function setSyncStatusUI(isCloud) {
+    function subscribeToParts() {
+      supabase
+        .channel('parts-queue-changes')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'parts' }, () => {
+          reloadPartsFromSupabase()
+            .then(renderAll)
+            .catch((err) => {
+              console.error('Supabase live refresh failed:', err);
+              showToast('Could not refresh shared parts. Check your connection.');
+            });
+        })
+        .subscribe((status) => {
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            console.error('Supabase realtime subscription status:', status);
+            setSyncStatusUI('error', 'Connected, but live updates are unavailable. Enable Realtime for public.parts in Supabase.');
+          } else if (status === 'SUBSCRIBED') {
+            setSyncStatusUI('connected');
+          }
+        });
+    }
+
+    function setSyncStatusUI(status, message = '') {
       const dot = document.getElementById('syncDot');
       const text = document.getElementById('syncText');
-      const summary = document.getElementById('firebaseStatusSummary');
-
-      if (isCloud) {
+      const summary = document.getElementById('supabaseStatusSummary');
+      if (status === 'connected') {
         dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
-        text.textContent = 'Live Cloud Sync';
-        summary.innerHTML = '<span class="text-emerald-400 font-semibold">Connected to Firebase Firestore.</span> Changes sync live across all shop laptops and tablets.';
-      } else {
+        text.textContent = 'Supabase Connected';
+        summary.textContent = 'Connected to Supabase. Parts are shared across browsers and devices.';
+        summary.className = 'text-xs text-emerald-400 leading-relaxed';
+      } else if (status === 'connecting') {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+        text.textContent = 'Connecting to Supabase';
+        summary.textContent = 'Connecting to the shared parts queue...';
+        summary.className = 'text-xs text-amber-300 leading-relaxed';
+      } else if (status === 'unconfigured') {
         dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
-        text.textContent = 'Local Shop Mode';
-        summary.innerHTML = '<span class="text-emerald-400 font-semibold">Running in Local Browser Mode.</span> Zero setup required—all requests save automatically to this device.';
+        text.textContent = 'Supabase Setup Needed';
+        summary.textContent = 'Configure your Supabase project URL and public anon/publishable key to enable the shared queue. No parts are stored locally.';
+        summary.className = 'text-xs text-amber-300 leading-relaxed';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-rose-400';
+        text.textContent = 'Supabase Error';
+        summary.textContent = message;
+        summary.className = 'text-xs text-rose-300 leading-relaxed';
       }
     }
 
@@ -332,6 +342,11 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       const hardDeadline = document.getElementById('hardDeadlineInput').value;
       const notes = document.getElementById('notesInput').value.trim();
 
+      if (!backendReady || !supabase) {
+        showToast('Connect Supabase before adding parts.');
+        return;
+      }
+
       if (!requester || !partName) {
         showToast('Requester name and part name are required.');
         return;
@@ -373,14 +388,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         createdAt: Date.now()
       };
 
-      if (useCloud && partsCollectionRef) {
-        await addDoc(partsCollectionRef, newPart);
-      } else {
-        newPart.id = 'P-' + Date.now().toString(36).toUpperCase();
-        parts.unshift(newPart);
-        sortParts();
-        persistLocal();
-        renderAll();
+      try {
+        await insertParts([newPart]);
+      } catch (err) {
+        console.error('Could not create part in Supabase:', err);
+        showToast('Could not save this part to Supabase. Check access and try again.');
+        return;
       }
 
       sendSlackNotification(
@@ -410,13 +423,14 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         return;
       }
       localStorage.setItem(STORAGE_KEYS.LAST_USER, machinist);
-      await updatePartFields(activeModalPartId, {
+      const saved = await updatePartFields(activeModalPartId, {
         status: 'making',
         machinist,
         startedAt: Date.now(),
         cadFixReason: '',
         cadFixBy: ''
       });
+      if (!saved) return;
       closeModal('claimModal');
       showToast(`Assigned to ${machinist} — Making`);
     };
@@ -452,11 +466,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         return;
       }
       const part = parts.find((p) => p.id === activeModalPartId);
-      await updatePartFields(activeModalPartId, {
+      const saved = await updatePartFields(activeModalPartId, {
         status: 'done',
         pickupBin: bin,
         completedAt: Date.now()
       });
+      if (!saved) return;
       closeModal('doneModal');
 
       if (part) {
@@ -488,11 +503,12 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         return;
       }
       const part = parts.find((p) => p.id === activeModalPartId);
-      await updatePartFields(activeModalPartId, {
+      const saved = await updatePartFields(activeModalPartId, {
         status: 'cadfix',
         cadFixReason: reason,
         cadFixBy: flaggedBy
       });
+      if (!saved) return;
       closeModal('cadFixModal');
 
       if (part) {
@@ -540,7 +556,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         ? `[${newRev}: ${changeNote}] ${part.notes || ''}`.trim()
         : part.notes;
 
-      await updatePartFields(part.id, {
+      const saved = await updatePartFields(part.id, {
         revision: newRev,
         cadLink: newLink,
         notes: mergedNotes,
@@ -553,6 +569,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         postProcess: { deburred: false, tapped: false, testFitted: false },
         createdAt: Date.now()
       });
+      if (!saved) return;
 
       closeModal('revisionModal');
       showToast(`Re-queued ${part.partName} as ${newRev}`);
@@ -560,7 +577,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
 
     // Move Back / Re-open
     window.movePartDirect = async function (id, newStatus) {
-      await updatePartFields(id, { status: newStatus });
+      const saved = await updatePartFields(id, { status: newStatus });
+      if (!saved) return;
       showToast(`Moved part to ${newStatus === 'todo' ? 'To make' : newStatus}`);
     };
 
@@ -575,12 +593,14 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
 
     window.confirmDeletePart = async function () {
       if (!activeModalPartId) return;
-      if (useCloud && db) {
-        await deleteDoc(doc(partsCollectionRef, activeModalPartId));
-      } else {
-        parts = parts.filter((p) => p.id !== activeModalPartId);
-        persistLocal();
+      try {
+        await deleteParts([activeModalPartId]);
+        parts = parts.filter((part) => part.id !== activeModalPartId);
         renderAll();
+      } catch (err) {
+        console.error('Could not delete part from Supabase:', err);
+        showToast('Could not delete this part. Check access and try again.');
+        return;
       }
       closeModal('deleteModal');
       showToast('Part deleted');
@@ -592,30 +612,40 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         showToast('No completed parts to archive.');
         return;
       }
-      if (useCloud && db) {
-        for (const item of doneItems) {
-          await deleteDoc(doc(partsCollectionRef, item.id));
-        }
-      } else {
+      try {
+        await deleteParts(doneItems.map((item) => item.id));
         parts = parts.filter((p) => p.status !== 'done');
-        persistLocal();
         renderAll();
+      } catch (err) {
+        console.error('Could not archive completed parts in Supabase:', err);
+        showToast('Could not archive completed parts. Check access and try again.');
+        return;
       }
       showToast(`Cleared ${doneItems.length} finished part(s)`);
     };
 
     async function updatePartFields(id, updates) {
-      if (useCloud && db) {
-        await updateDoc(doc(partsCollectionRef, id), updates);
-      } else {
-        const idx = parts.findIndex((p) => p.id === id);
-        if (idx !== -1) {
-          parts[idx] = { ...parts[idx], ...updates };
-          sortParts();
-          persistLocal();
-          renderAll();
-        }
+      if (!backendReady || !supabase) {
+        showToast('Connect Supabase before updating parts.');
+        return false;
       }
+      const idx = parts.findIndex((part) => part.id === id);
+      if (idx === -1) return false;
+
+      const updatedPart = { ...parts[idx], ...updates };
+      const partData = { ...updatedPart };
+      delete partData.id;
+      const { error } = await supabase.from('parts').update({ part_data: partData }).eq('id', id).select('id').single();
+      if (error) {
+        console.error('Could not update part in Supabase:', error);
+        showToast('Could not save this update. Check access and try again.');
+        return false;
+      }
+
+      parts[idx] = updatedPart;
+      sortParts();
+      renderAll();
+      return true;
     }
 
     window.updateBlockedCount = async function (id, input) {
@@ -625,7 +655,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         input.value = parts.find((part) => part.id === id)?.blockedCount ?? 0;
         return;
       }
-      await updatePartFields(id, { blockedCount });
+      const saved = await updatePartFields(id, { blockedCount });
+      if (!saved) input.value = parts.find((part) => part.id === id)?.blockedCount ?? 0;
     };
 
     // Config Modal Handlers
@@ -634,9 +665,16 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       document.getElementById('slackOnNew').checked = slackSettings.onNew !== false;
       document.getElementById('slackOnDone').checked = slackSettings.onDone !== false;
       document.getElementById('slackOnCadFix').checked = slackSettings.onCadFix !== false;
-      document.getElementById('firebaseJsonInput').value = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG) || '';
+      let config = {};
+      try {
+        config = JSON.parse(localStorage.getItem(STORAGE_KEYS.SUPABASE_CFG) || '{}');
+      } catch {
+        config = {};
+      }
+      document.getElementById('supabaseUrlInput').value = config.url || '';
+      document.getElementById('supabaseAnonKeyInput').value = config.anonKey || '';
       for (const [process, value] of Object.entries(toleranceDefaults)) {
-        document.getElementById(`toleranceDefault${process.replace(/[^a-z]/gi, '')}`).value = value;
+        document.getElementById(`toleranceDefault${process.replace(/[^a-z0-9]/gi, '')}`).value = value;
       }
       openModal('configModal');
       if (focusTab === 'slack') {
@@ -647,7 +685,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
     window.saveConfigSettings = function () {
       const nextToleranceDefaults = {};
       for (const process of Object.keys(DEFAULT_TOLERANCE_DEFAULTS)) {
-        const inputId = `toleranceDefault${process.replace(/[^a-z]/gi, '')}`;
+        const inputId = `toleranceDefault${process.replace(/[^a-z0-9]/gi, '')}`;
         const value = Number(document.getElementById(inputId).value);
         if (!Number.isFinite(value) || value <= 0) {
           showToast(`Enter a valid ${process} default tolerance greater than 0.`);
@@ -655,6 +693,27 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         }
         nextToleranceDefaults[process] = value;
       }
+
+      const supabaseUrl = document.getElementById('supabaseUrlInput').value.trim();
+      const supabaseAnonKey = document.getElementById('supabaseAnonKeyInput').value.trim();
+      if (Boolean(supabaseUrl) !== Boolean(supabaseAnonKey)) {
+        showToast('Enter both the Supabase project URL and public anon/publishable key.');
+        return;
+      }
+      if (supabaseUrl) {
+        try {
+          const parsedUrl = new URL(supabaseUrl);
+          if (!['https:', 'http:'].includes(parsedUrl.protocol)) throw new Error('Unsupported protocol');
+          if (/service_role|sb_secret_/i.test(supabaseAnonKey)) throw new Error('Secret key not allowed');
+        } catch {
+          showToast('Use a valid Supabase URL and the public anon/publishable key, never a service-role key.');
+          return;
+        }
+      }
+
+      const previousSupabaseConfig = localStorage.getItem(STORAGE_KEYS.SUPABASE_CFG) || '';
+      const nextSupabaseConfig = supabaseUrl ? JSON.stringify({ url: supabaseUrl, anonKey: supabaseAnonKey }) : '';
+      const supabaseConfigChanged = previousSupabaseConfig !== nextSupabaseConfig;
 
       slackSettings = {
         webhookUrl: document.getElementById('slackWebhookInput').value.trim(),
@@ -670,35 +729,24 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       localStorage.setItem(STORAGE_KEYS.TOLERANCE_DEFAULTS, JSON.stringify(toleranceDefaults));
       if (currentTolerance === previousDefault) updateToleranceInput();
 
-      const prevFb = localStorage.getItem(STORAGE_KEYS.FIREBASE_CFG) || '';
-      const nextFb = document.getElementById('firebaseJsonInput').value.trim();
-
-      if (nextFb !== prevFb) {
-        if (!nextFb) {
-          localStorage.removeItem(STORAGE_KEYS.FIREBASE_CFG);
-          closeModal('configModal');
-          location.reload();
-          return;
-        }
-        try {
-          JSON.parse(nextFb);
-          localStorage.setItem(STORAGE_KEYS.FIREBASE_CFG, nextFb);
-          closeModal('configModal');
-          location.reload();
-          return;
-        } catch {
-          showToast('Invalid Firebase JSON format.');
-          return;
-        }
+      if (nextSupabaseConfig) {
+        localStorage.setItem(STORAGE_KEYS.SUPABASE_CFG, nextSupabaseConfig);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.SUPABASE_CFG);
       }
 
+      if (supabaseConfigChanged) {
+        closeModal('configModal');
+        location.reload();
+        return;
+      }
       closeModal('configModal');
       showToast('Shop settings saved');
     };
 
     window.clearSavedConfig = function () {
       localStorage.removeItem(STORAGE_KEYS.SLACK_CFG);
-      localStorage.removeItem(STORAGE_KEYS.FIREBASE_CFG);
+      localStorage.removeItem(STORAGE_KEYS.SUPABASE_CFG);
       localStorage.removeItem(STORAGE_KEYS.TOLERANCE_DEFAULTS);
       slackSettings = { webhookUrl: '', onNew: true, onDone: true, onCadFix: true };
       const currentTolerance = Number(document.getElementById('toleranceInput').value);
@@ -706,8 +754,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
       toleranceDefaults = { ...DEFAULT_TOLERANCE_DEFAULTS };
       if (currentTolerance === previousDefault) updateToleranceInput();
       updateSlackBadge();
-      closeModal('configModal');
-      showToast('Reset saved Slack & Firebase settings');
+      location.reload();
     };
 
     // Filtering & Display Toggles
@@ -1309,17 +1356,16 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebas
         }
       ];
 
-      if (useCloud && partsCollectionRef) {
-        for (const item of sampleParts) {
-          await addDoc(partsCollectionRef, item);
-        }
-      } else {
-        sampleParts.forEach((item, i) => {
-          parts.unshift({ ...item, id: `DEMO-${Date.now().toString(36).toUpperCase()}-${i}` });
-        });
-        sortParts();
-        persistLocal();
-        renderAll();
+      if (!backendReady) {
+        showToast('Connect Supabase before adding demo parts.');
+        return;
+      }
+      try {
+        await insertParts(sampleParts);
+      } catch (err) {
+        console.error('Could not add demo parts to Supabase:', err);
+        showToast('Could not add demo parts. Check access and try again.');
+        return;
       }
       showToast('Added 4 demo parts across workflow columns');
     };
